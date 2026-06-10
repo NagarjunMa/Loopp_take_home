@@ -1,0 +1,209 @@
+import type { Customer, DecisionStatus, OrderBundle } from "@/lib/db/types";
+import {
+  HUMAN_REVIEW_THRESHOLD_CENTS,
+  REFUND_WINDOW_DAYS,
+  type RefundRuleId,
+} from "@/lib/policy/rules";
+
+export type RefundRequestFacts = {
+  customer: Customer | null;
+  orderBundle: OrderBundle | null;
+  requesterEmail?: string;
+  reason?: string;
+  requestedItemNames?: string[];
+  today?: Date;
+};
+
+export type PolicyEvaluation = {
+  status: DecisionStatus;
+  amountCents: number;
+  ruleIds: RefundRuleId[];
+  eligibleItemIds: string[];
+  deniedItemIds: string[];
+  explanation: string;
+};
+
+const escalationReasons = ["missing", "never received", "not received", "lost", "stolen"];
+const defectReasons = ["defect", "defective", "broken", "damaged", "cracked", "doesn't work", "does not work"];
+
+function daysBetween(start: Date, end: Date) {
+  return Math.floor((end.getTime() - start.getTime()) / 86_400_000);
+}
+
+function includesAny(value: string | undefined, needles: string[]) {
+  const normalized = value?.toLowerCase() ?? "";
+  return needles.some((needle) => normalized.includes(needle));
+}
+
+function unique<T>(items: T[]) {
+  return Array.from(new Set(items));
+}
+
+export function evaluateRefundPolicy(facts: RefundRequestFacts): PolicyEvaluation {
+  const { customer, orderBundle, requesterEmail, reason } = facts;
+  const ruleIds: RefundRuleId[] = [];
+
+  if (!customer || !orderBundle) {
+    return {
+      status: "needs_info",
+      amountCents: 0,
+      ruleIds: ["R010"],
+      eligibleItemIds: [],
+      deniedItemIds: [],
+      explanation: "More customer or order information is required before a refund decision can be made.",
+    };
+  }
+
+  const { order, items } = orderBundle;
+
+  if (requesterEmail && requesterEmail.toLowerCase() !== customer.email.toLowerCase()) {
+    return {
+      status: "denied",
+      amountCents: 0,
+      ruleIds: ["R008"],
+      eligibleItemIds: [],
+      deniedItemIds: items.map((item) => item.id),
+      explanation: "The requester email does not match the order owner.",
+    };
+  }
+
+  if (order.customerId !== customer.id) {
+    return {
+      status: "denied",
+      amountCents: 0,
+      ruleIds: ["R008"],
+      eligibleItemIds: [],
+      deniedItemIds: items.map((item) => item.id),
+      explanation: "The order belongs to a different customer.",
+    };
+  }
+
+  if (customer.riskFlags.length > 0) {
+    return {
+      status: "escalated",
+      amountCents: 0,
+      ruleIds: ["R007"],
+      eligibleItemIds: [],
+      deniedItemIds: items.map((item) => item.id),
+      explanation: "This account has risk flags and requires human review.",
+    };
+  }
+
+  if (order.refundStatus === "refunded") {
+    return {
+      status: "denied",
+      amountCents: 0,
+      ruleIds: ["R006"],
+      eligibleItemIds: [],
+      deniedItemIds: items.map((item) => item.id),
+      explanation: "This order has already been refunded.",
+    };
+  }
+
+  if (!order.deliveredAt) {
+    return {
+      status: "needs_info",
+      amountCents: 0,
+      ruleIds: ["R010"],
+      eligibleItemIds: [],
+      deniedItemIds: [],
+      explanation: "The order does not have a delivery date, so eligibility cannot be confirmed.",
+    };
+  }
+
+  if (includesAny(reason, escalationReasons) && order.status === "delivered") {
+    return {
+      status: "escalated",
+      amountCents: 0,
+      ruleIds: ["R009"],
+      eligibleItemIds: [],
+      deniedItemIds: [],
+      explanation: "Missing package claims on delivered orders require human review.",
+    };
+  }
+
+  const today = facts.today ?? new Date("2026-06-10T12:00:00.000Z");
+  const deliveredAt = new Date(`${order.deliveredAt}T12:00:00.000Z`);
+  if (daysBetween(deliveredAt, today) > REFUND_WINDOW_DAYS) {
+    return {
+      status: "denied",
+      amountCents: 0,
+      ruleIds: ["R001"],
+      eligibleItemIds: [],
+      deniedItemIds: items.map((item) => item.id),
+      explanation: `The order was delivered more than ${REFUND_WINDOW_DAYS} days ago.`,
+    };
+  }
+
+  const eligibleItemIds: string[] = [];
+  const deniedItemIds: string[] = [];
+
+  for (const item of items) {
+    if (item.finalSale) {
+      ruleIds.push("R002");
+      deniedItemIds.push(item.id);
+      continue;
+    }
+
+    if (item.digital || item.category === "gift_card") {
+      ruleIds.push("R003");
+      deniedItemIds.push(item.id);
+      continue;
+    }
+
+    if (item.personalized) {
+      if (includesAny(reason, defectReasons)) {
+        return {
+          status: "escalated",
+          amountCents: 0,
+          ruleIds: ["R004"],
+          eligibleItemIds: [],
+          deniedItemIds: [],
+          explanation: "Defect claims for personalized items require human review.",
+        };
+      }
+      ruleIds.push("R004");
+      deniedItemIds.push(item.id);
+      continue;
+    }
+
+    eligibleItemIds.push(item.id);
+  }
+
+  const amountCents = items
+    .filter((item) => eligibleItemIds.includes(item.id))
+    .reduce((sum, item) => sum + item.quantity * item.unitPriceCents, 0);
+
+  if (amountCents > HUMAN_REVIEW_THRESHOLD_CENTS) {
+    return {
+      status: "escalated",
+      amountCents,
+      ruleIds: unique([...ruleIds, "R005"]),
+      eligibleItemIds,
+      deniedItemIds,
+      explanation: "The eligible refund amount exceeds $500 and requires human review.",
+    };
+  }
+
+  if (eligibleItemIds.length === 0) {
+    return {
+      status: "denied",
+      amountCents: 0,
+      ruleIds: unique(ruleIds.length ? ruleIds : ["R010"]),
+      eligibleItemIds,
+      deniedItemIds,
+      explanation: "No requested items are refundable under the policy.",
+    };
+  }
+
+  return {
+    status: "approved",
+    amountCents,
+    ruleIds: unique([...ruleIds, "R001"]),
+    eligibleItemIds,
+    deniedItemIds,
+    explanation: deniedItemIds.length
+      ? "A partial refund is approved for eligible items; excluded items are denied by policy."
+      : "The order is within the refund window and has no refund exclusions.",
+  };
+}
