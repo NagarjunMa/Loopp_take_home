@@ -1,4 +1,4 @@
-import type { Customer, DecisionStatus, OrderBundle } from "@/lib/db/types";
+import type { Customer, DecisionStatus, OrderBundle, OrderOwnershipVerification } from "@/lib/db/types";
 import {
   HUMAN_REVIEW_THRESHOLD_CENTS,
   REFUND_WINDOW_DAYS,
@@ -12,6 +12,7 @@ export type RefundRequestFacts = {
   reason?: string;
   requestedItemNames?: string[];
   today?: Date;
+  verification?: OrderOwnershipVerification;
 };
 
 export type PolicyEvaluation = {
@@ -40,10 +41,24 @@ function unique<T>(items: T[]) {
 }
 
 export function evaluateRefundPolicy(facts: RefundRequestFacts): PolicyEvaluation {
-  const { customer, orderBundle, requesterEmail, reason } = facts;
+  const verifiedCustomer = facts.verification?.status === "verified" ? facts.verification.customer : facts.customer;
+  const verifiedOrderBundle = facts.verification?.status === "verified" ? facts.verification.verifiedOrder : facts.orderBundle;
+  const { requesterEmail, reason } = facts;
   const ruleIds: RefundRuleId[] = [];
 
-  if (!customer || !orderBundle) {
+  if (facts.verification && facts.verification.status !== "verified") {
+    const isMismatch = facts.verification.status === "ownership_mismatch";
+    return {
+      status: isMismatch ? "denied" : "needs_info",
+      amountCents: 0,
+      ruleIds: [isMismatch ? "R008" : "R010"],
+      eligibleItemIds: [],
+      deniedItemIds: [],
+      explanation: facts.verification.safeMessage,
+    };
+  }
+
+  if (!verifiedCustomer || !verifiedOrderBundle) {
     return {
       status: "needs_info",
       amountCents: 0,
@@ -54,7 +69,8 @@ export function evaluateRefundPolicy(facts: RefundRequestFacts): PolicyEvaluatio
     };
   }
 
-  const { order, items } = orderBundle;
+  const customer = verifiedCustomer;
+  const { order, items } = verifiedOrderBundle;
 
   if (requesterEmail && requesterEmail.toLowerCase() !== customer.email.toLowerCase()) {
     return {
@@ -186,13 +202,21 @@ export function evaluateRefundPolicy(facts: RefundRequestFacts): PolicyEvaluatio
   }
 
   if (eligibleItemIds.length === 0) {
+    const denialReason = ruleIds.includes("R002")
+      ? "Final sale items are not refundable under the refund policy."
+      : ruleIds.includes("R003")
+        ? "Delivered digital goods and gift cards are not refundable under the refund policy."
+        : ruleIds.includes("R004")
+          ? "Personalized items are not refundable unless there is a defect that requires human review."
+          : "No requested items are refundable under the policy.";
+
     return {
       status: "denied",
       amountCents: 0,
       ruleIds: unique(ruleIds.length ? ruleIds : ["R010"]),
       eligibleItemIds,
       deniedItemIds,
-      explanation: "No requested items are refundable under the policy.",
+      explanation: denialReason,
     };
   }
 

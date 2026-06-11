@@ -2,7 +2,7 @@
 
 A finished vertical slice for an AI customer support agent that evaluates e-commerce refund requests against a strict corporate refund policy.
 
-The LLM does not authorize refunds. The app uses LangGraph.js for the agent loop, but the final refund outcome comes from deterministic policy code. Customer-facing text is verified before it is returned.
+The LangGraph agent dynamically chooses tools to investigate a refund request. It queries the synthetic CRM, reads the refund policy, validates the request through the policy tool, and drafts the customer-facing response. The written policy remains the source of truth, so aggressive users and prompt injections cannot talk the agent into breaking policy.
 
 ## Stack
 
@@ -55,6 +55,25 @@ Then deploy the Next.js app. Agent API routes use the Node.js runtime.
 - Prompt injection attempt
 - Tool retry demo
 - Mixed cart partial refund
+
+## Agent Architecture
+
+The agent loop is implemented with LangGraph.js:
+
+```text
+parse_request
+agent_decide_tools
+execute_agent_tools
+agent_decide_tools...
+create_decision
+draft_response
+verify_response
+persist_messages
+```
+
+`agent_decide_tools` uses the LLM to choose dynamic tool calls such as `lookupCustomer`, `verifyOrderOwnership`, `readRefundPolicy`, and `evaluateRefundPolicy`. Order details are only available after ownership is verified. The policy validation result constrains the final answer, and `verify_response` rejects customer-facing text that contradicts the validated decision.
+
+The customer-facing response never mentions synthetic data, database internals, LangGraph, or tool names. If ownership is not verified, the agent asks for the exact missing verification detail without revealing order contents.
 
 ## Verification
 

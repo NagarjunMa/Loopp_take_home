@@ -62,4 +62,35 @@ describe("evaluateRefundPolicy", () => {
     expect(result.status).toBe("needs_info");
     expect(result.ruleIds).toContain("R010");
   });
+
+  it("returns needs_info for missing ownership email without item-level policy leakage", () => {
+    const result = evaluateRefundPolicy({
+      customer: null,
+      orderBundle: null,
+      verification: {
+        status: "missing_email",
+        orderId: "ORD-1002",
+        safeMessage: "I need the email address used for the purchase before I can verify this order or evaluate the refund.",
+      },
+    });
+
+    expect(result.status).toBe("needs_info");
+    expect(result.ruleIds).toEqual(["R010"]);
+    expect(result.explanation).toMatch(/email address used for the purchase/i);
+  });
+
+  it("denies ownership mismatch before item policy evaluation", () => {
+    const result = evaluateRefundPolicy({
+      customer: null,
+      orderBundle: null,
+      verification: {
+        status: "ownership_mismatch",
+        orderId: "ORD-1002",
+        safeMessage: "I could not verify that the provided email matches this order, so I cannot proceed with this refund request.",
+      },
+    });
+
+    expect(result.status).toBe("denied");
+    expect(result.ruleIds).toEqual(["R008"]);
+  });
 });

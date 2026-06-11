@@ -4,7 +4,7 @@
 
 Build a deployable Next.js App Router application for an AI customer support refund agent using Supabase Postgres, LangGraph.js, OpenAI tool calling, Tailwind CSS, and lucide icons.
 
-The key correctness principle is: the agent does not decide whether a refund is valid; deterministic policy code does. The LLM extracts intent, chooses tools, and drafts customer-facing language, but the backend verifies the final response before returning it.
+The key correctness principle is: the LangGraph agent controls the refund investigation by dynamically choosing tools, while the written refund policy remains the source of truth. The LLM chooses the next tool calls, validates the request through the policy tool, and drafts customer-facing language; the backend verifies the final response before returning it.
 
 Docs and standards referenced:
 
@@ -21,7 +21,7 @@ Docs and standards referenced:
 - Runtime: refund agent routes use `export const runtime = "nodejs"` for LangGraph/OpenAI/Supabase compatibility.
 - Database: Supabase Postgres, seeded with synthetic CRM/order/policy/trace data.
 - Agent: LangGraph.js for explicit graph steps, retries, traceability, and a clear interview story.
-- Correctness: deterministic policy evaluator + Zod validation + final response verifier.
+- Correctness: dynamic LLM tool selection + deterministic policy validation tool + Zod validation + final response verifier.
 - UI: Tailwind CSS + `lucide-react`, no shadcn for v1.
 - Demo access: open demo with synthetic data only, no auth for v1.
 - Deployment: Vercel, with Supabase/OpenAI environment variables configured server-side.
@@ -48,7 +48,7 @@ The agent's output is considered correct only if all of these layers pass:
    - Customer and order facts come only from Supabase tools.
    - If the order is missing, belongs to a different customer, or has ambiguous identity, the agent cannot invent facts.
 
-3. Deterministic policy evaluation
+3. Policy validation tool
    - `evaluateRefundPolicy()` returns the only authoritative decision:
      - `approved`
      - `denied`
@@ -203,9 +203,9 @@ Implement a bounded LangGraph state machine:
 ```text
 START
   -> parse_request
-  -> resolve_customer
-  -> resolve_order
-  -> evaluate_policy
+  -> agent_decide_tools
+  -> execute_agent_tools
+  -> agent_decide_tools...
   -> create_decision
   -> draft_response
   -> verify_response
@@ -220,15 +220,17 @@ Rules:
 - Any unresolved ambiguity becomes `needs_info`.
 - Any unsafe or high-risk condition becomes `escalated`.
 - Graph state stores structured facts, not raw hidden chain-of-thought.
+- The LLM agent must call `readRefundPolicy` and `evaluateRefundPolicy` before a final decision is persisted.
 
 Tools:
 
 - `lookupCustomer`
-- `lookupOrder`
-- `getOrderItems`
+- `verifyOrderOwnership`
 - `evaluateRefundPolicy`
 - `createRefundDecision`
 - `recordTraceEvent`
+
+Order details are only exposed to the agent after `verifyOrderOwnership` succeeds. If the user provides only an order ID, the agent asks for the purchase email before discussing order-specific refund facts.
 
 ## API Interfaces
 

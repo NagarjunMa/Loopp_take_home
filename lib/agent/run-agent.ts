@@ -18,16 +18,18 @@ export async function runRefundAgent(input: RunAgentInput) {
 
   const recorder = createTraceRecorder(repository, conversation.id);
   const graph = buildRefundGraph(repository, recorder);
+  const conversationMessages = await repository.listMessages(conversation.id);
 
   const result = await graph.invoke(
     {
       conversationId: conversation.id,
       scenarioId: input.scenarioId ?? conversation.scenarioId,
       userMessage: input.message,
+      conversationMessages,
       verifierRetryCount: 0,
       toolRetryCounts: {},
     },
-    { recursionLimit: 12 },
+    { recursionLimit: 24 },
   );
 
   const trace = await recorder.list();

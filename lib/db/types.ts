@@ -16,6 +16,14 @@ export type TraceEventType =
 
 export type ChatRole = "user" | "assistant";
 
+export type VerificationStatus =
+  | "verified"
+  | "missing_email"
+  | "missing_order_id"
+  | "customer_not_found"
+  | "order_not_found"
+  | "ownership_mismatch";
+
 export type Customer = {
   id: string;
   email: string;
@@ -100,6 +108,14 @@ export type OrderBundle = {
   items: OrderItem[];
 };
 
+export type OrderOwnershipVerification = {
+  status: VerificationStatus;
+  customer?: Customer;
+  orderId?: string;
+  verifiedOrder?: OrderBundle;
+  safeMessage: string;
+};
+
 export type DemoScenario = {
   id: string;
   label: string;
@@ -117,6 +133,7 @@ export type Repository = {
   findCustomerByEmail(email: string): Promise<Customer | null>;
   findCustomerById(id: string): Promise<Customer | null>;
   findOrderBundle(orderId: string): Promise<OrderBundle | null>;
+  verifyOrderOwnership(input: { email?: string; orderId?: string }): Promise<OrderOwnershipVerification>;
   createConversation(scenarioId?: string): Promise<Conversation>;
   getConversation(conversationId: string): Promise<Conversation | null>;
   saveMessage(message: Omit<ChatMessage, "id" | "createdAt">): Promise<ChatMessage>;
