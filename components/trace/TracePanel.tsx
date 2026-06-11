@@ -17,7 +17,9 @@ export function TracePanel({
     <aside className="flex min-h-[540px] flex-col bg-white">
       <div className="border-b border-zinc-200 px-5 py-4">
         <h2 className="text-base font-semibold text-zinc-950">Admin Trace</h2>
-        <p className="text-sm text-zinc-600">Tool I/O, retries, latency, estimated token cost, and policy rule matches.</p>
+        <p className="text-sm text-zinc-600">
+          Request-level lifecycle with tool/action taken, processing time, retries, cost, and policy matches.
+        </p>
       </div>
       <div className="flex-1 space-y-4 overflow-y-auto bg-zinc-100 px-5 py-5">
         {usingDemoMemoryStore ? (

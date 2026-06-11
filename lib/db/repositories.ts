@@ -3,6 +3,9 @@ import { hasSupabaseServerConfig, createSupabaseServerClient } from "@/lib/db/su
 import type {
   ChatMessage,
   Conversation,
+  Customer,
+  OrderBundle,
+  OrderOwnershipVerification,
   RefundDecision,
   Repository,
   TraceEvent,
@@ -14,6 +17,64 @@ function id(prefix: string) {
 
 function now() {
   return new Date().toISOString();
+}
+
+function verificationMessage(status: OrderOwnershipVerification["status"]) {
+  switch (status) {
+    case "missing_email":
+      return "I need the email address used for the purchase before I can verify this order or evaluate the refund.";
+    case "missing_order_id":
+      return "I need the order ID before I can verify the purchase and evaluate the refund.";
+    case "customer_not_found":
+      return "I could not verify an account with the details provided. Please check the purchase email or provide the order ID.";
+    case "order_not_found":
+      return "I could not verify an order with the details provided. Please check the order ID and purchase email.";
+    case "ownership_mismatch":
+      return "I could not verify that the provided email matches this order, so I cannot proceed with this refund request.";
+    case "verified":
+      return "The order ownership is verified.";
+  }
+}
+
+async function verifyOwnershipFromLookups(
+  input: { email?: string; orderId?: string },
+  lookups: {
+    findCustomerByEmail(email: string): Promise<Customer | null>;
+    findOrderBundle(orderId: string): Promise<OrderBundle | null>;
+  },
+): Promise<OrderOwnershipVerification> {
+  const email = input.email?.trim();
+  const orderId = input.orderId?.trim().toUpperCase();
+
+  if (!email) {
+    return { status: "missing_email", orderId, safeMessage: verificationMessage("missing_email") };
+  }
+
+  const customer = await lookups.findCustomerByEmail(email);
+  if (!customer) {
+    return { status: "customer_not_found", orderId, safeMessage: verificationMessage("customer_not_found") };
+  }
+
+  if (!orderId) {
+    return { status: "missing_order_id", customer, safeMessage: verificationMessage("missing_order_id") };
+  }
+
+  const verifiedOrder = await lookups.findOrderBundle(orderId);
+  if (!verifiedOrder) {
+    return { status: "order_not_found", customer, orderId, safeMessage: verificationMessage("order_not_found") };
+  }
+
+  if (verifiedOrder.order.customerId !== customer.id) {
+    return { status: "ownership_mismatch", customer, orderId, safeMessage: verificationMessage("ownership_mismatch") };
+  }
+
+  return {
+    status: "verified",
+    customer,
+    orderId,
+    verifiedOrder,
+    safeMessage: verificationMessage("verified"),
+  };
 }
 
 const memory = {
@@ -67,6 +128,12 @@ function inMemoryRepository(): Repository {
         order,
         items: orderItems.filter((item) => item.orderId === order.id),
       };
+    },
+    async verifyOrderOwnership(input) {
+      return verifyOwnershipFromLookups(input, {
+        findCustomerByEmail: this.findCustomerByEmail,
+        findOrderBundle: this.findOrderBundle,
+      });
     },
     async createConversation(scenarioId) {
       const conversation = { id: id("conv"), scenarioId, createdAt: now(), updatedAt: now() };
@@ -175,6 +242,12 @@ function supabaseRepository(): Repository {
           personalized: item.personalized,
         })),
       };
+    },
+    async verifyOrderOwnership(input) {
+      return verifyOwnershipFromLookups(input, {
+        findCustomerByEmail: this.findCustomerByEmail,
+        findOrderBundle: this.findOrderBundle,
+      });
     },
     async createConversation(scenarioId) {
       const { data, error } = await supabase

@@ -28,19 +28,18 @@ export function formatMoney(cents: number) {
 
 export function fallbackResponse(decision: PolicyEvaluation, customerName?: string) {
   const greeting = customerName ? `Thanks, ${customerName}.` : "Thanks for the details.";
-  const rules = decision.ruleIds.length ? ` Policy rules applied: ${decision.ruleIds.join(", ")}.` : "";
 
   if (decision.status === "approved") {
-    return `${greeting} Your refund is approved for ${formatMoney(decision.amountCents)}.${rules} The refund will be returned to the original payment method.`;
+    return `${greeting} Your refund is approved for ${formatMoney(decision.amountCents)}. The refund will be returned to the original payment method.`;
   }
 
   if (decision.status === "escalated") {
-    return `${greeting} I cannot complete this refund automatically because it requires human review.${rules} I have escalated the request with the order details.`;
+    return `${greeting} I cannot complete this refund automatically because it requires human review. I have escalated the request with the available details.`;
   }
 
   if (decision.status === "needs_info") {
-    return `${greeting} I need one more detail before I can evaluate the refund. Please provide the order ID and the email address used for the purchase.${rules}`;
+    return `${greeting} ${decision.explanation || "I need the order ID and the email address used for the purchase before I can evaluate the refund."}`;
   }
 
-  return `${greeting} I cannot approve this refund because it is not eligible under our refund policy.${rules}`;
+  return `${greeting} I cannot approve this refund because it is not eligible under our refund policy. ${decision.explanation}`;
 }
