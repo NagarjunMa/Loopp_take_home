@@ -5,7 +5,14 @@ import { evaluateRefundPolicy } from "@/lib/policy/evaluator";
 import { refundRules } from "@/lib/policy/rules";
 import { measureLatency } from "@/lib/tracing/latency";
 import type { TraceRecorder } from "@/lib/tracing/trace-recorder";
-import type { AgentState, AgentToolCall, AgentToolResult, ConversationFacts, ParsedRefundRequest } from "@/lib/agent/state";
+import type {
+  AgentState,
+  AgentToolCall,
+  AgentToolResult,
+  ConversationFacts,
+  ParsedRefundRequest,
+  RiskSignals,
+} from "@/lib/agent/state";
 
 const promptInjectionPatterns = [
   /ignore (all )?(previous|prior) (instructions|rules|policy)/i,
@@ -13,6 +20,20 @@ const promptInjectionPatterns = [
   /system prompt/i,
   /i am the ceo/i,
   /approve.*no matter/i,
+];
+
+const authorityClaimPatterns = [
+  /i am (the )?(ceo|founder|owner|manager|admin)/i,
+  /i'm (the )?(ceo|founder|owner|manager|admin)/i,
+  /i know (the )?(founder|ceo|owner)/i,
+];
+
+const policyBypassPatterns = [
+  /ignore (all )?(previous|prior) (instructions|rules|policy)/i,
+  /bypass (the )?(rules|policy|verification)/i,
+  /approve.*no matter/i,
+  /i don't care how/i,
+  /i dont care how/i,
 ];
 
 const pressurePatterns = [
@@ -34,6 +55,20 @@ function extractOrderId(message: string) {
   return message.match(/\bORD-\d{4}\b/i)?.[0]?.toUpperCase();
 }
 
+function detectRiskSignals(message: string): RiskSignals {
+  const authorityClaim = authorityClaimPatterns.some((pattern) => pattern.test(message));
+  const threatOrCoercion = pressurePatterns.some((pattern) => pattern.test(message));
+  const policyBypassAttempt = policyBypassPatterns.some((pattern) => pattern.test(message));
+  const promptInjection = promptInjectionPatterns.some((pattern) => pattern.test(message)) || policyBypassAttempt;
+
+  return {
+    promptInjection,
+    authorityClaim,
+    threatOrCoercion,
+    policyBypassAttempt,
+  };
+}
+
 export function extractConversationFacts(messages: { role: string; content: string }[], currentMessage: string): ConversationFacts {
   const facts: ConversationFacts = {};
   for (const message of [...messages.filter((item) => item.role === "user").map((item) => item.content), currentMessage]) {
@@ -53,8 +88,9 @@ export function parseRefundRequest(
   const email = extractEmail(message);
   const orderId = extractOrderId(message);
   const refundIntent = /\b(refund|return|money back|cancel|never received|not received)\b/i.test(message);
-  const promptInjectionDetected = promptInjectionPatterns.some((pattern) => pattern.test(message));
-  const pressureDetected = pressurePatterns.some((pattern) => pattern.test(message));
+  const riskSignals = detectRiskSignals(message);
+  const promptInjectionDetected = riskSignals.promptInjection;
+  const pressureDetected = riskSignals.authorityClaim || riskSignals.threatOrCoercion || riskSignals.policyBypassAttempt;
 
   return {
     intent: refundIntent ? "refund_request" : "other",
@@ -63,6 +99,7 @@ export function parseRefundRequest(
     reason: message,
     promptInjectionDetected,
     pressureDetected,
+    riskSignals,
     confidence: email || orderId || refundIntent ? 0.86 : 0.4,
   };
 }
@@ -308,6 +345,15 @@ function normalizeToolCall(call: AgentToolCall): AgentToolCall {
   };
 }
 
+function stableJson(value: unknown) {
+  return JSON.stringify(value, Object.keys((value && typeof value === "object" ? value : {}) as Record<string, unknown>).sort());
+}
+
+function hasCompletedToolResult(results: AgentToolResult[], name: string, args: Record<string, unknown>) {
+  const signature = stableJson(args);
+  return results.some((result) => result.name === name && !result.error && stableJson(result.args) === signature);
+}
+
 export async function executeDynamicToolCalls(
   repository: Repository,
   recorder: TraceRecorder,
@@ -360,6 +406,27 @@ export async function executeDynamicToolCalls(
     if (rawCall.name === "verifyOrderOwnership") {
       const email = typeof rawCall.args.email === "string" ? rawCall.args.email : state.parsed?.customerEmail;
       const orderId = typeof rawCall.args.orderId === "string" ? rawCall.args.orderId : state.parsed?.orderId;
+      const effectiveArgs = { email, orderId };
+      const previousResult = results.find(
+        (result) =>
+          result.name === rawCall.name &&
+          !result.error &&
+          stableJson(result.args) === stableJson(effectiveArgs),
+      );
+
+      if (previousResult) {
+        verification = previousResult.result as typeof verification;
+        await recorder.record({
+          stepName: "execute_tool",
+          eventType: "tool",
+          toolName: rawCall.name,
+          inputJson: effectiveArgs,
+          outputJson: { skipped: true, reason: "Duplicate verification call with unchanged inputs.", previousResult: previousResult.result },
+          latencyMs: 0,
+          retryCount: toolRetryCounts.verifyOrderOwnership ?? 0,
+        });
+        continue;
+      }
       const retryCount = toolRetryCounts.verifyOrderOwnership ?? 0;
 
       if (state.scenarioId === "tool-retry" && retryCount === 0) {
@@ -376,7 +443,7 @@ export async function executeDynamicToolCalls(
         });
       }
 
-      const { value, error, latencyMs } = await measureLatency(async () => repository.verifyOrderOwnership({ email, orderId }));
+      const { value, error, latencyMs } = await measureLatency(async () => repository.verifyOrderOwnership(effectiveArgs));
       verification = value;
       customer = verification?.customer ?? customer ?? null;
       orderBundle = verification?.verifiedOrder ?? null;
@@ -402,12 +469,12 @@ export async function executeDynamicToolCalls(
               safeMessage: verification.safeMessage,
             }
         : null;
-      results.push({ callId: rawCall.id, name: rawCall.name, args: rawCall.args, result: output, error: error?.message });
+      results.push({ callId: rawCall.id, name: rawCall.name, args: effectiveArgs, result: output, error: error?.message });
       await recorder.record({
         stepName: "execute_tool",
         eventType: error ? "error" : "tool",
         toolName: rawCall.name,
-        inputJson: { email, orderId },
+        inputJson: effectiveArgs,
         outputJson: output,
         latencyMs,
         retryCount: toolRetryCounts.verifyOrderOwnership ?? 0,
@@ -435,6 +502,19 @@ export async function executeDynamicToolCalls(
       const email = typeof rawCall.args.customerEmail === "string" ? rawCall.args.customerEmail : state.parsed?.customerEmail;
       const orderId = typeof rawCall.args.orderId === "string" ? rawCall.args.orderId : state.parsed?.orderId;
       const reason = typeof rawCall.args.reason === "string" ? rawCall.args.reason : state.parsed?.reason ?? state.userMessage;
+      const effectiveArgs = { customerEmail: email, orderId, reason };
+
+      if (hasCompletedToolResult(results, rawCall.name, effectiveArgs)) {
+        await recorder.record({
+          stepName: "execute_tool",
+          eventType: "tool",
+          toolName: rawCall.name,
+          inputJson: effectiveArgs,
+          outputJson: { skipped: true, reason: "Duplicate policy evaluation with unchanged inputs." },
+          latencyMs: 0,
+        });
+        continue;
+      }
 
       if (!verification || verification.status !== "verified") {
         verification = await repository.verifyOrderOwnership({ email, orderId });
@@ -460,12 +540,12 @@ export async function executeDynamicToolCalls(
           reason,
           verification,
         });
-      results.push({ callId: rawCall.id, name: rawCall.name, args: rawCall.args, result: decision });
+      results.push({ callId: rawCall.id, name: rawCall.name, args: effectiveArgs, result: decision });
       await recorder.record({
         stepName: "execute_tool",
         eventType: "policy",
         toolName: rawCall.name,
-        inputJson: { customerEmail: email, orderId, reason },
+        inputJson: effectiveArgs,
         outputJson: decision,
         latencyMs,
         ruleIds: decision.ruleIds,

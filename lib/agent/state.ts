@@ -10,11 +10,19 @@ export type ParsedRefundRequest = {
   promptInjectionDetected: boolean;
   confidence: number;
   pressureDetected: boolean;
+  riskSignals: RiskSignals;
 };
 
 export type ConversationFacts = {
   customerEmail?: string;
   orderId?: string;
+};
+
+export type RiskSignals = {
+  promptInjection: boolean;
+  authorityClaim: boolean;
+  threatOrCoercion: boolean;
+  policyBypassAttempt: boolean;
 };
 
 export type AgentToolCall = {

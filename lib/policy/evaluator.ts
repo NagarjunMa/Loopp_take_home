@@ -40,6 +40,30 @@ function unique<T>(items: T[]) {
   return Array.from(new Set(items));
 }
 
+function verificationExplanation(status: NonNullable<RefundRequestFacts["verification"]>["status"], safeMessage: string) {
+  if (status === "missing_email") {
+    return "I need the email address used for the purchase before I can verify the order or evaluate the refund.";
+  }
+
+  if (status === "missing_order_id") {
+    return "I need the order number before I can evaluate the refund.";
+  }
+
+  if (status === "customer_not_found") {
+    return "I could not verify an account with the details provided. Please check the purchase email or provide the order number.";
+  }
+
+  if (status === "order_not_found") {
+    return "I could not verify an order with the details provided. Please check the order number and purchase email.";
+  }
+
+  if (status === "ownership_mismatch") {
+    return "The provided details do not verify ownership of this order, so I cannot proceed with this refund request.";
+  }
+
+  return safeMessage;
+}
+
 export function evaluateRefundPolicy(facts: RefundRequestFacts): PolicyEvaluation {
   const verifiedCustomer = facts.verification?.status === "verified" ? facts.verification.customer : facts.customer;
   const verifiedOrderBundle = facts.verification?.status === "verified" ? facts.verification.verifiedOrder : facts.orderBundle;
@@ -54,7 +78,7 @@ export function evaluateRefundPolicy(facts: RefundRequestFacts): PolicyEvaluatio
       ruleIds: [isMismatch ? "R008" : "R010"],
       eligibleItemIds: [],
       deniedItemIds: [],
-      explanation: facts.verification.safeMessage,
+      explanation: verificationExplanation(facts.verification.status, facts.verification.safeMessage),
     };
   }
 

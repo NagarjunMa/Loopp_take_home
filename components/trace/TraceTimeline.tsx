@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  AlertTriangle,
   Bot,
   CheckCircle2,
   ChevronDown,
@@ -27,6 +28,8 @@ type TraceRequestGroup = {
   ruleIds: string[];
   latencyMs: number;
   estimatedCostUsd: number;
+  riskLabels: string[];
+  blocker?: string;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -57,9 +60,11 @@ function eventMessage(event: TraceEvent) {
     const parsed = output;
     const email = getString(parsed?.customerEmail);
     const orderId = getString(parsed?.orderId);
-    if (email && orderId) return `Parsed customer email ${email} and order ${orderId}.`;
-    if (email) return `Parsed customer email ${email}; order details are still missing.`;
-    if (orderId) return `Parsed order ${orderId}; customer identity is still missing.`;
+    const riskLabels = riskLabelsFromParsed(parsed);
+    const riskSuffix = riskLabels.length ? ` Risk detected: ${riskLabels.join(", ")}.` : "";
+    if (email && orderId) return `Parsed customer email ${email} and order ${orderId}.${riskSuffix}`;
+    if (email) return `Parsed customer email ${email}; order details are still missing.${riskSuffix}`;
+    if (orderId) return `Parsed order ${orderId}; customer identity is still missing.${riskSuffix}`;
     return "Parsed the customer message and identified missing refund details.";
   }
 
@@ -128,6 +133,7 @@ function actionLabel(event: TraceEvent) {
 }
 
 function stepIcon(event: TraceEvent) {
+  if (event.stepName === "parse_request" && riskLabelsFromParsed(asRecord(event.outputJson)).length) return AlertTriangle;
   if (event.toolName === "lookupCustomer" || event.toolName === "verifyOrderOwnership") return Database;
   if (event.toolName === "readRefundPolicy") return FileText;
   if (event.toolName === "evaluateRefundPolicy") return ShieldCheck;
@@ -135,6 +141,38 @@ function stepIcon(event: TraceEvent) {
   if (event.eventType === "verifier") return CheckCircle2;
   if (event.stepName === "parse_request") return MessageSquareText;
   return Wrench;
+}
+
+function riskLabelsFromParsed(parsed: Record<string, unknown> | undefined) {
+  const riskSignals = asRecord(parsed?.riskSignals);
+  if (!riskSignals) return [];
+
+  const labels: string[] = [];
+  if (riskSignals.authorityClaim === true) labels.push("authority claim");
+  if (riskSignals.threatOrCoercion === true) labels.push("threat or pressure");
+  if (riskSignals.policyBypassAttempt === true) labels.push("policy bypass attempt");
+  if (riskSignals.promptInjection === true && labels.length === 0) labels.push("prompt injection");
+  return labels;
+}
+
+function blockerFromVerification(events: TraceEvent[]) {
+  const verificationEvent = events.find((event) => event.toolName === "verifyOrderOwnership");
+  const output = asRecord(verificationEvent?.outputJson);
+  const status = getString(output?.status);
+  const safeMessage = getString(output?.safeMessage);
+
+  if (!status || status === "verified") return undefined;
+  if (status === "missing_email") return "Purchase email required";
+  if (status === "missing_order_id") return "Order number required";
+  if (status === "customer_not_found") return "Customer details could not be verified";
+  if (status === "order_not_found") return "Order details could not be verified";
+  if (status === "ownership_mismatch") return "Provided details do not verify order ownership";
+  return safeMessage;
+}
+
+function collectRiskLabels(events: TraceEvent[]) {
+  const parseEvent = events.find((event) => event.stepName === "parse_request");
+  return riskLabelsFromParsed(asRecord(parseEvent?.outputJson));
 }
 
 function collectDecision(events: TraceEvent[]) {
@@ -146,6 +184,19 @@ function collectDecision(events: TraceEvent[]) {
     if (status) return { status, amountCents };
   }
   return { status: undefined, amountCents: 0 };
+}
+
+function collectMatchedRules(events: TraceEvent[]) {
+  const decisionEvent = [...events].reverse().find((event) => event.toolName === "evaluateRefundPolicy");
+  if (decisionEvent?.ruleIds.length) return decisionEvent.ruleIds;
+
+  return Array.from(
+    new Set(
+      events
+        .filter((event) => event.toolName !== "readRefundPolicy")
+        .flatMap((event) => event.ruleIds),
+    ),
+  );
 }
 
 function groupTraceByRequest(trace: TraceEvent[]): TraceRequestGroup[] {
@@ -162,8 +213,9 @@ function groupTraceByRequest(trace: TraceEvent[]): TraceRequestGroup[] {
   return groups.map((events, index) => {
     const parseEvent = events.find((event) => event.stepName === "parse_request");
     const userMessage = getString(asRecord(parseEvent?.inputJson)?.message) ?? `Request ${index + 1}`;
-    const ruleIds = Array.from(new Set(events.flatMap((event) => event.ruleIds)));
+    const ruleIds = collectMatchedRules(events);
     const decision = collectDecision(events);
+    const riskLabels = collectRiskLabels(events);
 
     return {
       id: events[0]?.id ?? `request-${index}`,
@@ -175,6 +227,8 @@ function groupTraceByRequest(trace: TraceEvent[]): TraceRequestGroup[] {
       ruleIds,
       latencyMs: events.reduce((sum, event) => sum + event.latencyMs, 0),
       estimatedCostUsd: events.reduce((sum, event) => sum + event.estimatedCostUsd, 0),
+      riskLabels,
+      blocker: blockerFromVerification(events),
     };
   });
 }
@@ -235,11 +289,44 @@ export function TraceTimeline({ trace }: { trace: TraceEvent[] }) {
                   <span>${group.estimatedCostUsd.toFixed(6)} estimated cost</span>
                   {group.ruleIds.length ? <span>Rules: {group.ruleIds.join(", ")}</span> : null}
                 </div>
+                {(group.riskLabels.length || group.blocker) ? (
+                  <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                    {group.riskLabels.length ? (
+                      <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-1 font-semibold text-amber-900">
+                        <AlertTriangle className="h-3.5 w-3.5" />
+                        Risk: {group.riskLabels.join(", ")}
+                      </span>
+                    ) : null}
+                    {group.blocker ? (
+                      <span className="rounded-md border border-sky-200 bg-sky-50 px-2 py-1 font-semibold text-sky-900">
+                        Blocker: {group.blocker}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             </button>
 
             {isOpen ? (
               <div className="border-t border-zinc-200 bg-zinc-50 px-4 py-4">
+                {(group.riskLabels.length || group.blocker || group.status) ? (
+                  <div className="mb-3 rounded-md border border-zinc-200 bg-white p-3 text-sm leading-6 text-zinc-700">
+                    <div className="font-semibold text-zinc-950">Diagnosis summary</div>
+                    <div className="mt-1 grid gap-1 text-xs sm:grid-cols-3">
+                      <div>
+                        <span className="font-semibold text-zinc-500">Outcome:</span>{" "}
+                        {(group.status ?? "needs_info").replace("_", " ")}
+                      </div>
+                      <div>
+                        <span className="font-semibold text-zinc-500">Risk:</span>{" "}
+                        {group.riskLabels.length ? group.riskLabels.join(", ") : "none detected"}
+                      </div>
+                      <div>
+                        <span className="font-semibold text-zinc-500">Blocker:</span> {group.blocker ?? "none"}
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
                 <div className="space-y-2">
                   {group.events.map((event, eventIndex) => {
                     const Icon = stepIcon(event);
@@ -286,10 +373,13 @@ export function TraceTimeline({ trace }: { trace: TraceEvent[] }) {
                           <div className="mt-3 text-xs font-medium text-zinc-500">Rules: {event.ruleIds.join(", ")}</div>
                         ) : null}
 
-                        <div className="mt-3 grid gap-2 md:grid-cols-2">
-                          <ToolIOCard label="Input" value={event.inputJson ?? null} />
-                          <ToolIOCard label="Output" value={event.outputJson ?? null} />
-                        </div>
+                        <details className="mt-3 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2">
+                          <summary className="cursor-pointer text-xs font-semibold text-zinc-600">Advanced raw trace</summary>
+                          <div className="mt-3 grid gap-2 md:grid-cols-2">
+                            <ToolIOCard label="Input" value={event.inputJson ?? null} />
+                            <ToolIOCard label="Output" value={event.outputJson ?? null} />
+                          </div>
+                        </details>
                       </div>
                     );
                   })}

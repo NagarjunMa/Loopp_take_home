@@ -73,7 +73,7 @@ async function draftResponseWithOptionalModel(state: AgentState) {
   if (!state.decision) return "I need more information before I can evaluate this refund.";
 
   if (!process.env.OPENAI_API_KEY) {
-    return fallbackResponse(state.decision, state.customer?.name);
+    return fallbackResponse(state.decision, state.customer?.name, state.parsed?.riskSignals);
   }
 
   const model = new ChatOpenAI({
@@ -92,6 +92,7 @@ async function draftResponseWithOptionalModel(state: AgentState) {
           ? { status: state.verification.status, safeMessage: state.verification.safeMessage }
           : undefined,
         decision: state.decision,
+        riskSignals: state.parsed?.riskSignals,
         customerMessage: state.userMessage,
         conversation: state.conversationMessages.map((message) => ({ role: message.role, content: message.content })),
         toolResults: toolResultSummary(state),
@@ -104,8 +105,19 @@ async function draftResponseWithOptionalModel(state: AgentState) {
 
 function shouldContinueAfterTools(state: AgentState) {
   if (state.decision) return "create_decision";
+  if (isTerminalVerificationBlocker(state)) return "force_policy_validation";
   if (state.agentStepCount >= 3) return "force_policy_validation";
   return "agent_decide_tools";
+}
+
+function isTerminalVerificationBlocker(state: AgentState) {
+  return (
+    state.verification?.status === "missing_email" ||
+    state.verification?.status === "missing_order_id" ||
+    state.verification?.status === "customer_not_found" ||
+    state.verification?.status === "order_not_found" ||
+    state.verification?.status === "ownership_mismatch"
+  );
 }
 
 export function buildRefundGraph(repository: Repository, recorder: TraceRecorder) {
@@ -183,7 +195,7 @@ export function buildRefundGraph(repository: Repository, recorder: TraceRecorder
     .addNode("create_decision", legacyTools.createDecision)
     .addNode("draft_response", async (state) => {
       const { value, error, latencyMs } = await measureLatency(async () => draftResponseWithOptionalModel(state));
-      const assistantMessage = error ? fallbackResponse(state.decision!, state.customer?.name) : value;
+      const assistantMessage = error ? fallbackResponse(state.decision!, state.customer?.name, state.parsed?.riskSignals) : value;
 
       await recorder.record({
         stepName: "draft_response",
@@ -200,7 +212,7 @@ export function buildRefundGraph(repository: Repository, recorder: TraceRecorder
     .addNode("verify_response", async (state) => {
       if (!state.decision || !state.assistantMessage) return {};
 
-      const verification = verifyAgentResponse(state.assistantMessage, state.decision);
+      const verification = verifyAgentResponse(state.assistantMessage, state.decision, state.parsed?.riskSignals);
       await recorder.record({
         stepName: "verify_response",
         eventType: "verifier",
@@ -215,7 +227,7 @@ export function buildRefundGraph(repository: Repository, recorder: TraceRecorder
 
       return {
         verifierRetryCount: state.verifierRetryCount + 1,
-        assistantMessage: fallbackResponse(state.decision, state.customer?.name),
+        assistantMessage: fallbackResponse(state.decision, state.customer?.name, state.parsed?.riskSignals),
       };
     })
     .addNode("persist_messages", async (state) => {
@@ -227,7 +239,7 @@ export function buildRefundGraph(repository: Repository, recorder: TraceRecorder
       await repository.saveMessage({
         conversationId: state.conversationId,
         role: "assistant",
-        content: state.assistantMessage ?? fallbackResponse(state.decision!, state.customer?.name),
+        content: state.assistantMessage ?? fallbackResponse(state.decision!, state.customer?.name, state.parsed?.riskSignals),
       });
 
       await recorder.record({

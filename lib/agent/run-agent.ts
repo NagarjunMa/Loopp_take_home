@@ -44,7 +44,7 @@ export async function runRefundAgent(input: RunAgentInput) {
 
   return {
     conversationId: conversation.id,
-    assistantMessage: result.assistantMessage ?? fallbackResponse(decision, result.customer?.name),
+    assistantMessage: result.assistantMessage ?? fallbackResponse(decision, result.customer?.name, result.parsed?.riskSignals),
     decision: {
       status: decision.status,
       amountCents: decision.amountCents,
