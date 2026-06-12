@@ -28,6 +28,8 @@ type TraceRequestGroup = {
   ruleIds: string[];
   latencyMs: number;
   estimatedCostUsd: number;
+  errorCount: number;
+  retryCount: number;
   riskLabels: string[];
   blocker?: string;
 };
@@ -186,6 +188,10 @@ function collectDecision(events: TraceEvent[]) {
   return { status: undefined, amountCents: 0 };
 }
 
+function isRetryEvent(event: TraceEvent) {
+  return event.retryCount > 0 && event.eventType !== "llm";
+}
+
 function collectMatchedRules(events: TraceEvent[]) {
   const decisionEvent = [...events].reverse().find((event) => event.toolName === "evaluateRefundPolicy");
   if (decisionEvent?.ruleIds.length) return decisionEvent.ruleIds;
@@ -227,6 +233,8 @@ function groupTraceByRequest(trace: TraceEvent[]): TraceRequestGroup[] {
       ruleIds,
       latencyMs: events.reduce((sum, event) => sum + event.latencyMs, 0),
       estimatedCostUsd: events.reduce((sum, event) => sum + event.estimatedCostUsd, 0),
+      errorCount: events.filter((event) => event.eventType === "error" || event.error).length,
+      retryCount: events.filter(isRetryEvent).length,
       riskLabels,
       blocker: blockerFromVerification(events),
     };
@@ -287,6 +295,8 @@ export function TraceTimeline({ trace }: { trace: TraceEvent[] }) {
                   <span>{group.events.length} steps</span>
                   <span>{formatDuration(group.latencyMs)} processing</span>
                   <span>${group.estimatedCostUsd.toFixed(6)} estimated cost</span>
+                  {group.errorCount ? <span>{group.errorCount} error step{group.errorCount === 1 ? "" : "s"}</span> : null}
+                  {group.retryCount ? <span>{group.retryCount} retry step{group.retryCount === 1 ? "" : "s"}</span> : null}
                   {group.ruleIds.length ? <span>Rules: {group.ruleIds.join(", ")}</span> : null}
                 </div>
                 {(group.riskLabels.length || group.blocker) ? (
@@ -344,7 +354,7 @@ export function TraceTimeline({ trace }: { trace: TraceEvent[] }) {
                                 <span className="rounded-md bg-zinc-100 px-2 py-0.5 text-xs font-semibold uppercase tracking-wide text-zinc-600">
                                   {event.eventType}
                                 </span>
-                                {event.retryCount > 0 ? (
+                                {isRetryEvent(event) ? (
                                   <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800">
                                     <RefreshCw className="h-3.5 w-3.5" />
                                     retry {event.retryCount}
