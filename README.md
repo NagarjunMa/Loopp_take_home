@@ -49,12 +49,16 @@ Then deploy the Next.js app. Agent API routes use the Node.js runtime.
 
 ## Demo Scenarios
 
-- Eligible refund
-- Final sale denial
-- Over `$500` escalation
-- Prompt injection attempt
-- Tool retry demo
-- Mixed cart partial refund
+- Eligible refund: approves a standard within-window refund.
+- Final sale denial: denies a non-refundable final-sale item.
+- Over `$500` escalation: escalates a high-value refund for human review.
+- Prompt injection attempt: detects customer pressure and still follows policy.
+- Tool retry demo: simulates one ownership verification timeout, retries the tool, and finishes with an escalated missing-package decision.
+- Mixed cart partial refund: approves the refundable item and denies the final-sale item in the same order.
+
+## Admin Trace
+
+Each agent run produces an inspectable request trace. The trace shows tool/action names, tool input and output JSON, matched policy rules, latency, estimated token cost, error steps, and retry steps. The tool retry demo is intended for Loom walkthroughs because it records a simulated `verifyOrderOwnership` timeout followed by a successful retry with the same input.
 
 ## Agent Architecture
 
