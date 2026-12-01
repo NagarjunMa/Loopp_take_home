@@ -16,3 +16,15 @@ The refund policy is the source of truth for all automated refund decisions. Cus
 - R010: Ambiguous or incomplete requests require clarification.
 
 When a request is ambiguous, the agent must ask for clarification instead of guessing. When any rule requires escalation, the agent must not approve or deny the refund automatically.
+
+## Standard refund guidance
+
+Standard members have 30 days from delivery to request a refund. Standard item exclusions and human-review rules apply.
+
+## Gold refund guidance
+
+Gold members have 30 days from delivery to request a refund. Gold membership does not extend the refund window or waive exclusions and human-review rules.
+
+## VIP refund guidance
+
+VIP members have 30 days from delivery to request a refund. VIP membership does not extend the refund window or waive exclusions and human-review rules.

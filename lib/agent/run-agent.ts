@@ -1,56 +1,101 @@
+import { createHash } from "node:crypto";
 import { buildRefundGraph } from "@/lib/agent/graph";
+import { ConversationError } from "@/lib/db/conversation-error";
 import { getRepository, usingDemoMemoryStore } from "@/lib/db/repositories";
-import type { DecisionStatus } from "@/lib/db/types";
-import { fallbackResponse } from "@/lib/policy/response-verifier";
+import { renderRefundResponse } from "@/lib/policy/refund-response";
 import { createTraceRecorder } from "@/lib/tracing/trace-recorder";
+import type { ChatProgress } from "@/lib/chat-stream";
 
 export type RunAgentInput = {
+  sessionId: string;
+  turnId: string;
   conversationId?: string;
   message: string;
   scenarioId?: string;
 };
 
-export async function runRefundAgent(input: RunAgentInput) {
+export async function runRefundAgent(input: RunAgentInput, onProgress?: (event: ChatProgress) => void) {
   const repository = getRepository();
+  const { sessionId, turnId, message } = input;
   const conversation = input.conversationId
-    ? (await repository.getConversation(input.conversationId)) ?? (await repository.createConversation(input.scenarioId))
-    : await repository.createConversation(input.scenarioId);
+    ? await repository.getConversation(sessionId, input.conversationId)
+    : await repository.startConversation(sessionId, turnId, input.scenarioId);
+  if (!conversation) throw new ConversationError(404, "Conversation unavailable. Start a new conversation.");
 
-  const recorder = createTraceRecorder(repository, conversation.id);
-  const graph = buildRefundGraph(repository, recorder);
-  const conversationMessages = await repository.listMessages(conversation.id);
+  const ticketId = `SUP-${createHash("sha256").update(`${conversation.id}:${turnId}`).digest("hex").slice(0, 32)}`;
+  const ticketConfirmation = ` Simulated support ticket ${ticketId} was opened.`;
+  const attemptId = crypto.randomUUID();
+  const recorder = createTraceRecorder(repository, { sessionId, conversationId: conversation.id, attemptId }, onProgress);
+  let turn = await repository.getCompletedTurn(sessionId, conversation.id, turnId);
+  if (turn && turn.userMessage !== message) {
+    throw new ConversationError(409, "This turn ID was already used for a different message.");
+  }
+  if (!turn) {
+    const graph = buildRefundGraph(repository, recorder);
+    const [conversationMessages, lastResolvedRefund] = input.conversationId
+      ? await Promise.all([
+        repository.listMessages(sessionId, conversation.id),
+        repository.getLatestDecision(sessionId, conversation.id, { resolvedRefundOnly: true }),
+      ])
+      : [[], null];
+    const result = await graph.invoke(
+      {
+        conversationId: conversation.id,
+        scenarioId: conversation.scenarioId,
+        userMessage: message,
+        conversationMessages,
+        lastResolvedRefundAt: lastResolvedRefund?.createdAt,
+      },
+      { recursionLimit: 24 },
+    ).catch((error) => {
+      recorder.failActiveStep();
+      throw error;
+    });
+    const decision = result.decision ?? {
+      status: "needs_info" as const,
+      amountCents: 0,
+      ruleIds: ["R010"],
+      eligibleItemIds: [],
+      deniedItemIds: [],
+      explanation: "The agent could not complete the evaluation.",
+    };
+    const response = result.policyReply ?? renderRefundResponse(decision, result.verification?.customer?.name, result.parsed?.riskSignals, result.supportBlocker);
 
-  const result = await graph.invoke(
-    {
-      conversationId: conversation.id,
-      scenarioId: input.scenarioId ?? conversation.scenarioId,
-      userMessage: input.message,
-      conversationMessages,
-      verifierRetryCount: 0,
-      toolRetryCounts: {},
-    },
-    { recursionLimit: 24 },
-  );
+    recorder.progress("persist_turn", "started");
+    try {
+      turn = await repository.saveTurn({
+        sessionId,
+        conversationId: conversation.id,
+        turnId,
+        attemptId,
+        previousUpdatedAt: conversation.updatedAt,
+        userMessage: message,
+        assistantMessage: result.supportGuidance ? `${response} ${result.supportGuidance}${ticketConfirmation}` : response,
+        decision: { ...decision, conversationId: conversation.id, orderId: result.orderBundle?.order.id },
+      });
+      recorder.progress("persist_turn", "completed");
+    } catch (error) {
+      recorder.failActiveStep();
+      await recorder.record({
+        stepName: "persist_turn",
+        eventType: "error",
+        inputJson: { turnId },
+        latencyMs: 0,
+        error: error instanceof ConversationError ? error.message : "The turn could not be committed.",
+      }).catch(() => undefined);
+      throw error;
+    }
+  }
 
-  const trace = await recorder.list();
-  const decision = result.decision ?? {
-    status: "needs_info" as DecisionStatus,
-    amountCents: 0,
-    ruleIds: ["R010"],
-    eligibleItemIds: [],
-    deniedItemIds: [],
-    explanation: "The agent could not complete the evaluation.",
-  };
-
+  const { status, amountCents, ruleIds } = turn.decision;
   return {
     conversationId: conversation.id,
-    assistantMessage: result.assistantMessage ?? fallbackResponse(decision, result.customer?.name, result.parsed?.riskSignals),
-    decision: {
-      status: decision.status,
-      amountCents: decision.amountCents,
-      ruleIds: decision.ruleIds,
-    },
-    trace,
+    turnId,
+    assistantMessage: turn.assistantMessage,
+    // shortcut: the committed turn is the simulated ticket record, use a dedicated action record when integrating a ticket service.
+    ...(status === "approved" && turn.assistantMessage.endsWith(ticketConfirmation) ? { ticketId } : {}),
+    decision: { status, amountCents, ruleIds },
+    trace: await recorder.list(),
     usingDemoMemoryStore: usingDemoMemoryStore(),
   };
 }

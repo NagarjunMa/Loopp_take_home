@@ -1,5 +1,5 @@
 import { Annotation } from "@langchain/langgraph";
-import type { ChatMessage, Customer, OrderBundle, OrderOwnershipVerification, RefundDecision } from "@/lib/db/types";
+import type { ChatMessage, Customer, OrderBundle, OrderOwnershipVerification } from "@/lib/db/types";
 import type { PolicyEvaluation } from "@/lib/policy/evaluator";
 
 export type ParsedRefundRequest = {
@@ -43,15 +43,13 @@ export const AgentStateAnnotation = Annotation.Root({
   conversationId: Annotation<string>(),
   scenarioId: Annotation<string | undefined>(),
   userMessage: Annotation<string>(),
+  lastResolvedRefundAt: Annotation<string | undefined>(),
   conversationMessages: Annotation<ChatMessage[]>({
     reducer: (_left, right) => right,
     default: () => [],
   }),
-  conversationFacts: Annotation<ConversationFacts>({
-    reducer: (_left, right) => right,
-    default: () => ({}),
-  }),
   parsed: Annotation<ParsedRefundRequest | undefined>(),
+  policyQuestion: Annotation<boolean>(),
   agentStepCount: Annotation<number>({
     reducer: (_left, right) => right,
     default: () => 0,
@@ -64,17 +62,14 @@ export const AgentStateAnnotation = Annotation.Root({
     reducer: (_left, right) => right,
     default: () => [],
   }),
-  policyText: Annotation<string | undefined>(),
   customer: Annotation<Customer | null | undefined>(),
   verification: Annotation<OrderOwnershipVerification | undefined>(),
   orderBundle: Annotation<OrderBundle | null | undefined>(),
   decision: Annotation<PolicyEvaluation | undefined>(),
-  savedDecision: Annotation<RefundDecision | undefined>(),
-  assistantMessage: Annotation<string | undefined>(),
-  verifierRetryCount: Annotation<number>({
-    reducer: (_left, right) => right,
-    default: () => 0,
-  }),
+  policyReply: Annotation<string | undefined>(),
+  refundRequested: Annotation<boolean>(),
+  supportBlocker: Annotation<string | undefined>(),
+  supportGuidance: Annotation<string | undefined>(),
   toolRetryCounts: Annotation<Record<string, number>>({
     reducer: (_left, right) => right,
     default: () => ({}),

@@ -1,7 +1,9 @@
 import { customers, demoScenarios, orderItems, orders } from "@/lib/fixtures/scenarios";
 import { hasSupabaseServerConfig, createSupabaseServerClient } from "@/lib/db/supabase-server";
+import { ConversationError } from "@/lib/db/conversation-error";
 import type {
   ChatMessage,
+  CompletedTurn,
   Conversation,
   Customer,
   OrderBundle,
@@ -77,17 +79,28 @@ async function verifyOwnershipFromLookups(
   };
 }
 
-const memory = {
-  conversations: [] as Conversation[],
+const emptyMemory = {
+  sessions: new Map<string, string>(),
+  conversations: [] as {
+    sessionId: string;
+    initialTurnId: string;
+    conversation: Conversation;
+    turns: Map<string, CompletedTurn>;
+  }[],
   messages: [] as ChatMessage[],
   decisions: [] as RefundDecision[],
   traces: [] as TraceEvent[],
 };
 
+// Next.js can reload the demo routes independently while keeping the Node process alive.
+const demoProcess = globalThis as typeof globalThis & { looppDemoMemory?: typeof emptyMemory };
+const memory = demoProcess.looppDemoMemory ??= emptyMemory;
+
 function mapTraceFromDb(row: Record<string, unknown>): TraceEvent {
   return {
     id: String(row.id),
     conversationId: String(row.conversation_id),
+    attemptId: row.attempt_id ? String(row.attempt_id) : undefined,
     stepName: String(row.step_name),
     eventType: row.event_type as TraceEvent["eventType"],
     toolName: row.tool_name ? String(row.tool_name) : undefined,
@@ -104,11 +117,45 @@ function mapTraceFromDb(row: Record<string, unknown>): TraceEvent {
   };
 }
 
+function verifyReplay(turn: CompletedTurn, userMessage: string) {
+  if (turn.userMessage !== userMessage) {
+    throw new ConversationError(409, "This turn ID was already used for a different message.");
+  }
+  return turn;
+}
+
+function mapConversation(row: { id: string; scenario_id?: string; created_at: string; updated_at: string }): Conversation {
+  return { id: row.id, scenarioId: row.scenario_id ?? undefined, createdAt: row.created_at, updatedAt: row.updated_at };
+}
+
+function mapDecision(row: {
+  id: string;
+  conversation_id: string;
+  order_id: string | null;
+  status: RefundDecision["status"];
+  amount_cents: number;
+  rule_ids: string[];
+  eligible_item_ids: string[];
+  denied_item_ids: string[];
+  explanation: string;
+  created_at: string;
+}): RefundDecision {
+  return {
+    id: row.id,
+    conversationId: row.conversation_id,
+    orderId: row.order_id ?? undefined,
+    status: row.status,
+    amountCents: row.amount_cents,
+    ruleIds: row.rule_ids,
+    eligibleItemIds: row.eligible_item_ids,
+    deniedItemIds: row.denied_item_ids,
+    explanation: row.explanation,
+    createdAt: row.created_at,
+  };
+}
+
 function inMemoryRepository(): Repository {
   return {
-    async listScenarios() {
-      return demoScenarios;
-    },
     async findScenario(scenarioId) {
       return demoScenarios.find((scenario) => scenario.id === scenarioId) ?? null;
     },
@@ -135,43 +182,98 @@ function inMemoryRepository(): Repository {
         findOrderBundle: this.findOrderBundle,
       });
     },
-    async createConversation(scenarioId) {
-      const conversation = { id: id("conv"), scenarioId, createdAt: now(), updatedAt: now() };
-      memory.conversations.push(conversation);
+    async createSession(sessionId, expiresAt) {
+      memory.sessions.set(sessionId, expiresAt);
+    },
+    async hasSession(sessionId) {
+      return (memory.sessions.get(sessionId) ?? "") > now();
+    },
+    async startConversation(sessionId, turnId, scenarioId) {
+      if ((memory.sessions.get(sessionId) ?? "") <= now()) throw new ConversationError(401, "Session expired. Reload to start a new conversation.");
+      const existing = memory.conversations.find((entry) => entry.sessionId === sessionId && entry.initialTurnId === turnId);
+      if (existing) return existing.conversation;
+      const conversation = { id: crypto.randomUUID(), scenarioId, createdAt: now(), updatedAt: now() };
+      memory.conversations.push({ sessionId, initialTurnId: turnId, conversation, turns: new Map() });
       return conversation;
     },
-    async getConversation(conversationId) {
-      return memory.conversations.find((conversation) => conversation.id === conversationId) ?? null;
+    async getConversation(sessionId, conversationId) {
+      if (!await this.hasSession(sessionId)) return null;
+      return memory.conversations.find(
+        (entry) => entry.sessionId === sessionId && entry.conversation.id === conversationId,
+      )?.conversation ?? null;
     },
-    async saveMessage(message) {
-      const saved = { ...message, id: id("msg"), createdAt: now() };
-      memory.messages.push(saved);
-      return saved;
+    async getCompletedTurn(sessionId, conversationId, turnId) {
+      if ((memory.sessions.get(sessionId) ?? "") <= now()) return null;
+      return memory.conversations.find(
+        (entry) => entry.sessionId === sessionId && entry.conversation.id === conversationId,
+      )?.turns.get(turnId) ?? null;
     },
-    async listMessages(conversationId) {
+    async saveTurn(input) {
+      const { sessionId, conversationId, turnId, previousUpdatedAt, userMessage, assistantMessage } = input;
+      const entry = memory.conversations.find(
+        (candidate) => candidate.sessionId === sessionId && candidate.conversation.id === conversationId,
+      );
+      if (!entry || (memory.sessions.get(sessionId) ?? "") <= now()) throw new ConversationError(404, "Conversation unavailable. Start a new conversation.");
+      const completed = entry.turns.get(turnId);
+      if (completed) return verifyReplay(completed, userMessage);
+      if (entry.conversation.updatedAt !== previousUpdatedAt) {
+        throw new ConversationError(409, "Conversation changed while this turn was running. Retry the message.");
+      }
+      const createdAt = new Date(Math.max(Date.now(), Date.parse(previousUpdatedAt) + 1)).toISOString();
+      const decision = { ...input.decision, id: id("dec"), createdAt };
+      memory.messages.push(
+        { id: id("msg"), conversationId, role: "user", content: userMessage, createdAt },
+        { id: id("msg"), conversationId, role: "assistant", content: assistantMessage, createdAt },
+      );
+      memory.decisions.push(decision);
+      const turn = { decision, userMessage, assistantMessage };
+      entry.turns.set(turnId, turn);
+      memory.traces.push({
+        id: id("trace"), conversationId, attemptId: input.attemptId,
+        stepName: "persist_turn", eventType: "graph", outputJson: {
+          status: decision.status, amountCents: decision.amountCents,
+        },
+        latencyMs: 0, tokenInput: 0, tokenOutput: 0, estimatedCostUsd: 0, retryCount: 0,
+        ruleIds: decision.ruleIds, createdAt,
+      });
+      entry.conversation = { ...entry.conversation, updatedAt: createdAt };
+      return turn;
+    },
+    async listMessages(sessionId, conversationId) {
+      if (!await this.getConversation(sessionId, conversationId)) return [];
       return memory.messages.filter((message) => message.conversationId === conversationId);
     },
-    async saveDecision(decision) {
-      const saved = { ...decision, id: id("dec"), createdAt: now() };
-      memory.decisions.push(saved);
-      return saved;
+    async getLatestDecision(sessionId, conversationId, options) {
+      if (!await this.getConversation(sessionId, conversationId)) return null;
+      return memory.decisions.findLast((decision) =>
+        decision.conversationId === conversationId
+        && (!options?.resolvedRefundOnly || (decision.status !== "needs_info" && decision.ruleIds.length > 0)),
+      ) ?? null;
     },
-    async getLatestDecision(conversationId) {
-      return memory.decisions.filter((decision) => decision.conversationId === conversationId).at(-1) ?? null;
-    },
-    async saveTraceEvent(event) {
+    async saveTraceEvent(sessionId, event) {
+      const owned = memory.conversations.some((entry) =>
+        entry.sessionId === sessionId && entry.conversation.id === event.conversationId,
+      );
+      if (!owned || (memory.sessions.get(sessionId) ?? "") <= now()) {
+        throw new ConversationError(404, "Conversation unavailable. Start a new conversation.");
+      }
       const saved = { ...event, id: id("trace"), createdAt: now() };
       memory.traces.push(saved);
       return saved;
     },
-    async listTraceEvents(conversationId) {
+    async listTraceEvents(sessionId, conversationId) {
+      if (!await this.getConversation(sessionId, conversationId)) return [];
       return memory.traces.filter((event) => event.conversationId === conversationId);
     },
-    async resetDemo() {
-      memory.conversations = [];
-      memory.messages = [];
-      memory.decisions = [];
-      memory.traces = [];
+    async resetDemo(sessionId) {
+      memory.sessions.delete(sessionId);
+      const conversationIds = new Set(
+        memory.conversations.filter((entry) => entry.sessionId === sessionId).map((entry) => entry.conversation.id),
+      );
+      memory.conversations = memory.conversations.filter((entry) => entry.sessionId !== sessionId);
+      memory.messages = memory.messages.filter((message) => !conversationIds.has(message.conversationId));
+      memory.decisions = memory.decisions.filter((decision) => !conversationIds.has(decision.conversationId));
+      memory.traces = memory.traces.filter((event) => !conversationIds.has(event.conversationId));
     },
   };
 }
@@ -180,9 +282,6 @@ function supabaseRepository(): Repository {
   const supabase = createSupabaseServerClient();
 
   return {
-    async listScenarios() {
-      return demoScenarios;
-    },
     async findScenario(scenarioId) {
       return demoScenarios.find((scenario) => scenario.id === scenarioId) ?? null;
     },
@@ -249,33 +348,82 @@ function supabaseRepository(): Repository {
         findOrderBundle: this.findOrderBundle,
       });
     },
-    async createConversation(scenarioId) {
-      const { data, error } = await supabase
-        .from("conversations")
-        .insert({ scenario_id: scenarioId })
-        .select("*")
-        .single();
+    async createSession(sessionId, expiresAt) {
+      const { error } = await supabase.from("visitor_sessions").insert({ id: sessionId, expires_at: expiresAt });
       if (error) throw error;
-      return { id: data.id, scenarioId: data.scenario_id ?? undefined, createdAt: data.created_at, updatedAt: data.updated_at };
     },
-    async getConversation(conversationId) {
-      const { data, error } = await supabase.from("conversations").select("*").eq("id", conversationId).maybeSingle();
+    async hasSession(sessionId) {
+      const { data, error } = await supabase.from("visitor_sessions").select("id")
+        .eq("id", sessionId).gt("expires_at", now()).maybeSingle();
       if (error) throw error;
-      return data ? { id: data.id, scenarioId: data.scenario_id ?? undefined, createdAt: data.created_at, updatedAt: data.updated_at } : null;
+      return data !== null;
     },
-    async saveMessage(message) {
-      const { data, error } = await supabase
-        .from("messages")
-        .insert({ conversation_id: message.conversationId, role: message.role, content: message.content })
-        .select("*")
-        .single();
+    async startConversation(sessionId, turnId, scenarioId) {
+      if (!await this.hasSession(sessionId)) throw new ConversationError(401, "Session expired. Reload to start a new conversation.");
+      const { error: insertError } = await supabase.from("conversations").upsert(
+        { session_id: sessionId, initial_turn_id: turnId, scenario_id: scenarioId },
+        { onConflict: "session_id,initial_turn_id", ignoreDuplicates: true },
+      );
+      if (insertError?.code === "23503") {
+        throw new ConversationError(401, "Session expired. Reload to start a new conversation.");
+      }
+      if (insertError) throw insertError;
+      const { data, error } = await supabase.from("conversations").select("id,scenario_id,created_at,updated_at")
+        .eq("session_id", sessionId).eq("initial_turn_id", turnId).maybeSingle();
       if (error) throw error;
-      return { id: data.id, conversationId: data.conversation_id, role: data.role, content: data.content, createdAt: data.created_at };
+      if (!data) throw new ConversationError(404, "Conversation unavailable. Start a new conversation.");
+      return mapConversation(data);
     },
-    async listMessages(conversationId) {
-      const { data, error } = await supabase.from("messages").select("*").eq("conversation_id", conversationId).order("created_at");
+    async getConversation(sessionId, conversationId) {
+      const { data, error } = await supabase.from("conversations")
+        .select("id,scenario_id,created_at,updated_at,visitor_sessions!inner()")
+        .eq("session_id", sessionId).eq("id", conversationId)
+        .gt("visitor_sessions.expires_at", now()).maybeSingle();
       if (error) throw error;
-      return (data ?? []).map((message) => ({
+      return data ? mapConversation(data) : null;
+    },
+    async getCompletedTurn(sessionId, conversationId, turnId) {
+      const { data, error } = await supabase.rpc("get_completed_turn", {
+        p_session_id: sessionId, p_conversation_id: conversationId, p_turn_id: turnId,
+      }).maybeSingle();
+      if (error) throw error;
+      const row = data as { user_message: string; assistant_message: string; decision: Parameters<typeof mapDecision>[0] } | null;
+      return row && {
+        userMessage: row.user_message,
+        assistantMessage: row.assistant_message,
+        decision: mapDecision(row.decision),
+      };
+    },
+    async saveTurn(input) {
+      const { data, error } = await supabase.rpc("save_completed_turn", {
+        p_session_id: input.sessionId,
+        p_conversation_id: input.conversationId,
+        p_turn_id: input.turnId,
+        p_attempt_id: input.attemptId,
+        p_previous_updated_at: input.previousUpdatedAt,
+        p_user_message: input.userMessage,
+        p_assistant_message: input.assistantMessage,
+        p_decision: input.decision,
+      }).single();
+      if (error?.code === "P0002") throw new ConversationError(404, "Conversation unavailable. Start a new conversation.");
+      if (error?.code === "40001") {
+        throw new ConversationError(409, "Conversation changed while this turn was running. Retry the message.");
+      }
+      if (error) throw error;
+      const row = data as { user_message: string; assistant_message: string; decision: Parameters<typeof mapDecision>[0] };
+      return verifyReplay({
+        userMessage: row.user_message,
+        assistantMessage: row.assistant_message,
+        decision: mapDecision(row.decision),
+      }, input.userMessage);
+    },
+    async listMessages(sessionId, conversationId) {
+      const { data, error } = await supabase.from("messages").select("*,conversations!inner(visitor_sessions!inner())")
+        .eq("conversations.session_id", sessionId).eq("conversation_id", conversationId)
+        .gt("conversations.visitor_sessions.expires_at", now())
+        .order("created_at").order("role", { ascending: false }).order("id");
+      if (error) throw error;
+      return data.map((message) => ({
         id: message.id,
         conversationId: message.conversation_id,
         role: message.role,
@@ -283,64 +431,20 @@ function supabaseRepository(): Repository {
         createdAt: message.created_at,
       }));
     },
-    async saveDecision(decision) {
-      const { data, error } = await supabase
-        .from("refund_decisions")
-        .insert({
-          conversation_id: decision.conversationId,
-          order_id: decision.orderId,
-          status: decision.status,
-          amount_cents: decision.amountCents,
-          rule_ids: decision.ruleIds,
-          eligible_item_ids: decision.eligibleItemIds,
-          denied_item_ids: decision.deniedItemIds,
-          explanation: decision.explanation,
-        })
-        .select("*")
-        .single();
+    async getLatestDecision(sessionId, conversationId, options) {
+      const query = supabase.from("refund_decisions").select("*,conversations!inner(visitor_sessions!inner())")
+        .eq("conversations.session_id", sessionId).eq("conversation_id", conversationId)
+        .gt("conversations.visitor_sessions.expires_at", now());
+      if (options?.resolvedRefundOnly) query.neq("rule_ids", "{}").neq("status", "needs_info");
+      const { data, error } = await query.order("created_at", { ascending: false }).limit(1).maybeSingle();
       if (error) throw error;
-      return {
-        id: data.id,
-        conversationId: data.conversation_id,
-        orderId: data.order_id ?? undefined,
-        status: data.status,
-        amountCents: data.amount_cents,
-        ruleIds: data.rule_ids ?? [],
-        eligibleItemIds: data.eligible_item_ids ?? [],
-        deniedItemIds: data.denied_item_ids ?? [],
-        explanation: data.explanation,
-        createdAt: data.created_at,
-      };
+      return data ? mapDecision(data) : null;
     },
-    async getLatestDecision(conversationId) {
+    async saveTraceEvent(sessionId, event) {
       const { data, error } = await supabase
-        .from("refund_decisions")
-        .select("*")
-        .eq("conversation_id", conversationId)
-        .order("created_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (error) throw error;
-      return data
-        ? {
-            id: data.id,
-            conversationId: data.conversation_id,
-            orderId: data.order_id ?? undefined,
-            status: data.status,
-            amountCents: data.amount_cents,
-            ruleIds: data.rule_ids ?? [],
-            eligibleItemIds: data.eligible_item_ids ?? [],
-            deniedItemIds: data.denied_item_ids ?? [],
-            explanation: data.explanation,
-            createdAt: data.created_at,
-          }
-        : null;
-    },
-    async saveTraceEvent(event) {
-      const { data, error } = await supabase
-        .from("trace_events")
-        .insert({
+        .rpc("record_conversation_trace", { p_session_id: sessionId, p_event: {
           conversation_id: event.conversationId,
+          attempt_id: event.attemptId,
           step_name: event.stepName,
           event_type: event.eventType,
           tool_name: event.toolName,
@@ -353,30 +457,32 @@ function supabaseRepository(): Repository {
           retry_count: event.retryCount,
           error: event.error,
           rule_ids: event.ruleIds,
-        })
-        .select("*")
-        .single();
+        } }).single();
       if (error) throw error;
-      return mapTraceFromDb(data);
+      return mapTraceFromDb(data as Record<string, unknown>);
     },
-    async listTraceEvents(conversationId) {
-      const { data, error } = await supabase.from("trace_events").select("*").eq("conversation_id", conversationId).order("created_at");
+    async listTraceEvents(sessionId, conversationId) {
+      const { data, error } = await supabase.from("trace_events").select("*,conversations!inner(visitor_sessions!inner())")
+        .eq("conversations.session_id", sessionId).eq("conversation_id", conversationId)
+        .gt("conversations.visitor_sessions.expires_at", now()).order("created_at");
       if (error) throw error;
       return (data ?? []).map(mapTraceFromDb);
     },
-    async resetDemo() {
-      await supabase.from("trace_events").delete().neq("id", "");
-      await supabase.from("refund_decisions").delete().neq("id", "");
-      await supabase.from("messages").delete().neq("id", "");
-      await supabase.from("conversations").delete().neq("id", "");
+    async resetDemo(sessionId) {
+      const { error } = await supabase.from("visitor_sessions").delete().eq("id", sessionId);
+      if (error) throw error;
     },
   };
 }
 
 export function getRepository() {
-  return hasSupabaseServerConfig() ? supabaseRepository() : inMemoryRepository();
+  if (hasSupabaseServerConfig()) return supabaseRepository();
+  if (usingDemoMemoryStore()) return inMemoryRepository();
+  throw new ConversationError(503, "Conversation storage is unavailable. Try again later.");
 }
 
 export function usingDemoMemoryStore() {
-  return !hasSupabaseServerConfig();
+  return process.env.NODE_ENV !== "production"
+    && !process.env.NEXT_PUBLIC_SUPABASE_URL
+    && !process.env.SUPABASE_SERVICE_ROLE_KEY;
 }

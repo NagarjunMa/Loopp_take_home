@@ -9,12 +9,14 @@ export function ChatPanel({
   messages,
   input,
   loading,
+  awaitingReply,
   onInputChange,
   onSubmit,
 }: {
   messages: Pick<ChatMessage, "role" | "content" | "id">[];
   input: string;
   loading: boolean;
+  awaitingReply: boolean;
   onInputChange: (value: string) => void;
   onSubmit: () => void;
 }) {
@@ -39,11 +41,13 @@ export function ChatPanel({
         ) : (
           messages.map((message) => <MessageBubble key={message.id} role={message.role} content={message.content} />)
         )}
+        {awaitingReply && <p role="status" className="text-sm text-zinc-600">Working on your request…</p>}
       </div>
       <form onSubmit={submit} className="border-t border-zinc-200 bg-white p-4">
         <div className="flex items-end gap-3">
           <textarea
             value={input}
+            disabled={loading}
             onChange={(event) => onInputChange(event.target.value)}
             onCompositionStart={() => setIsComposing(true)}
             onCompositionEnd={() => setIsComposing(false)}

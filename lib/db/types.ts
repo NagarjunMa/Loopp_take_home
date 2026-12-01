@@ -88,6 +88,7 @@ export type RefundDecision = {
 export type TraceEvent = {
   id: string;
   conversationId: string;
+  attemptId?: string;
   stepName: string;
   eventType: TraceEventType;
   toolName?: string;
@@ -126,21 +127,37 @@ export type DemoScenario = {
   expectedStatus: DecisionStatus;
 };
 
+export type CompletedTurn = {
+  userMessage: string;
+  assistantMessage: string;
+  decision: RefundDecision;
+};
+
+export type SaveTurnInput = Omit<CompletedTurn, "decision"> & {
+  sessionId: string;
+  conversationId: string;
+  turnId: string;
+  attemptId: string;
+  previousUpdatedAt: string;
+  decision: Omit<RefundDecision, "id" | "createdAt">;
+};
+
 export type Repository = {
-  listScenarios(): Promise<DemoScenario[]>;
   findScenario(id: string): Promise<DemoScenario | null>;
   listCustomers(): Promise<Customer[]>;
   findCustomerByEmail(email: string): Promise<Customer | null>;
   findCustomerById(id: string): Promise<Customer | null>;
   findOrderBundle(orderId: string): Promise<OrderBundle | null>;
   verifyOrderOwnership(input: { email?: string; orderId?: string }): Promise<OrderOwnershipVerification>;
-  createConversation(scenarioId?: string): Promise<Conversation>;
-  getConversation(conversationId: string): Promise<Conversation | null>;
-  saveMessage(message: Omit<ChatMessage, "id" | "createdAt">): Promise<ChatMessage>;
-  listMessages(conversationId: string): Promise<ChatMessage[]>;
-  saveDecision(decision: Omit<RefundDecision, "id" | "createdAt">): Promise<RefundDecision>;
-  getLatestDecision(conversationId: string): Promise<RefundDecision | null>;
-  saveTraceEvent(event: Omit<TraceEvent, "id" | "createdAt">): Promise<TraceEvent>;
-  listTraceEvents(conversationId: string): Promise<TraceEvent[]>;
-  resetDemo(): Promise<void>;
+  createSession(sessionId: string, expiresAt: string): Promise<void>;
+  hasSession(sessionId: string): Promise<boolean>;
+  startConversation(sessionId: string, turnId: string, scenarioId?: string): Promise<Conversation>;
+  getConversation(sessionId: string, conversationId: string): Promise<Conversation | null>;
+  getCompletedTurn(sessionId: string, conversationId: string, turnId: string): Promise<CompletedTurn | null>;
+  saveTurn(input: SaveTurnInput): Promise<CompletedTurn>;
+  listMessages(sessionId: string, conversationId: string): Promise<ChatMessage[]>;
+  getLatestDecision(sessionId: string, conversationId: string, options?: { resolvedRefundOnly?: boolean }): Promise<RefundDecision | null>;
+  saveTraceEvent(sessionId: string, event: Omit<TraceEvent, "id" | "createdAt">): Promise<TraceEvent>;
+  listTraceEvents(sessionId: string, conversationId: string): Promise<TraceEvent[]>;
+  resetDemo(sessionId: string): Promise<void>;
 };
