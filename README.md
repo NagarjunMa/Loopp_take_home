@@ -2,7 +2,7 @@
 
 A finished vertical slice for an AI customer support agent that evaluates e-commerce refund requests against a strict corporate refund policy.
 
-The LangGraph agent dynamically chooses tools to investigate a refund request. It queries the synthetic CRM, reads the refund policy, validates the request through the policy tool, and drafts the customer-facing response. The written policy remains the source of truth, so aggressive users and prompt injections cannot talk the agent into breaking policy.
+The LangGraph agent dynamically chooses tools to investigate a refund request. It queries the synthetic CRM, reads the refund policy, validates the request through the policy tool, and renders the outcome and payout from that decision. The written policy remains the source of truth, so aggressive users and prompt injections cannot talk the agent into breaking policy.
 
 ## Stack
 
@@ -22,16 +22,20 @@ npm run dev
 
 Open `http://localhost:3000`.
 
-The app runs with an in-memory synthetic CRM if Supabase env vars are not set. This is useful for fast local review and Loom recording.
+Local development can use the synthetic in-memory CRM when both Supabase settings are empty. Production requires shared storage.
 
 ## Supabase Setup
 
 1. Create a Supabase project.
-2. Run `supabase/migrations/0001_initial_schema.sql`.
+2. Apply both SQL migrations in `supabase/migrations/` in filename order.
 3. Run `supabase/seed.sql`.
 4. Add env vars from `.env.example`.
 
 Use `SUPABASE_SERVICE_ROLE_KEY` only on the server or in Vercel environment variables. Never expose it in browser code.
+
+The database implementation is stored in this repository: the schema includes the application tables, constraints, indexes, and RLS settings; the seed contains 15 synthetic customers, 15 orders, and 16 order items. The application accesses these tables through `lib/db/repositories.ts`.
+
+See [Database Recovery](supabase/README.md) before shutting down Supabase or when recreating the project. It covers database verification, backups of existing history, restoring to a fresh project, and running the demo without Supabase.
 
 ## Vercel Deployment
 
@@ -39,17 +43,21 @@ Add these environment variables in Vercel:
 
 ```bash
 NEXT_PUBLIC_SUPABASE_URL
-NEXT_PUBLIC_SUPABASE_ANON_KEY
 SUPABASE_SERVICE_ROLE_KEY
 OPENAI_API_KEY
 OPENAI_MODEL
 ```
 
-Then deploy the Next.js app. Agent API routes use the Node.js runtime.
+Then deploy the Next.js app. Agent API routes use the Node.js runtime. Run `npm run smoke:chat -- https://your-app.vercel.app` against the deployment to verify database access and continuity.
+
+### Chat API
+
+Get `/api/demo/scenarios` to establish the visitor session cookie. Keep that cookie for chat, conversation details, and reset. For each new `POST /api/chat`, send a fresh UUID v4 `turnId` with the message. To continue, include the returned `conversationId`. To retry, reuse the original turn ID, message, and optional conversation ID. The database commits the two messages and the decision together. A repeat returns the committed result. An unavailable, expired, or other visitor's conversation returns HTTP 404. Reset deletes only the current visitor's conversations and revokes their cookie. A subsequent scenarios request starts a new session.
 
 ## Demo Scenarios
 
-- Eligible refund: approves a standard within-window refund.
+- Eligible refund: verifies the Gold account and active mock support contract, then returns a simulated ticket ID for an eligible refund.
+- Expired support contract: verifies the Gold account and refund eligibility, then blocks the ticket because the support contract is inactive.
 - Final sale denial: denies a non-refundable final-sale item.
 - Over `$500` escalation: escalates a high-value refund for human review.
 - Prompt injection attempt: detects customer pressure and still follows policy.
@@ -69,13 +77,31 @@ parse_request
 agent_decide_tools
 execute_agent_tools
 agent_decide_tools...
-create_decision
-draft_response
-verify_response
-persist_messages
+read_policy
+prepare_verified_support_ticket (eligible refund requests only)
+render response from the verified decision or retrieved passage
+persist turn
 ```
 
-`agent_decide_tools` uses the LLM to choose dynamic tool calls such as `lookupCustomer`, `verifyOrderOwnership`, `readRefundPolicy`, and `evaluateRefundPolicy`. Order details are only available after ownership is verified. The policy validation result constrains the final answer, and `verify_response` rejects customer-facing text that contradicts the validated decision.
+`agent_decide_tools` uses the LLM to choose dynamic tool calls such as `lookupCustomer`, `verifyOrderOwnership`, and `evaluateRefundPolicy`. Order details are only available after ownership is verified. The evaluator's rule IDs select policy passages for the trace.
+
+### Policy retrieval
+
+`readRefundPolicy` loads [the versioned Markdown policy](lib/policy/refund-policy.md) using one chunk per rule or tier section. Order-specific turns retrieve passages by the evaluator's rule IDs. General questions go straight to retrieval without an order lookup. A supported question such as “What is the refund window for Gold members?” returns the matching passage. A question about international return shipping falls below the match threshold and records an escalation for human review. The trace records the passage, its document anchor, and the reason for answering or escalating.
+
+The corpus is small enough to ship with the app and use explicit lexical matches. This keeps retrieval available without a vector service or embedding API. The trade-off is limited paraphrase coverage. All tiers share the same refund rules, and the tier sections explain how those rules apply.
+
+### Verified support tickets
+
+The graph verifies ownership using the purchase email and order ID supplied in chat. After an eligible refund evaluation it checks the verified account's tier and mock support contract, then prepares the ticket and includes the tier policy passage in the reply. An expired or unavailable contract blocks the ticket while preserving the refund eligibility result. Starter messages supply the demo credentials in chat, and selecting a scenario alone does not verify ownership.
+
+The committed turn stores the simulated ticket confirmation alongside the decision. `POST /api/chat` returns `ticketId` only for a committed ticket and returns the same reference when the same turn is replayed. The mock creates no external ticket and moves no funds.
+
+### Streaming progress
+
+The chat sends `Accept: text/event-stream` to `POST /api/chat`. Admin Trace shows each step starting, completing, or failing. The assistant message and decision arrive together after the turn commits. Requests without that header still receive JSON. If the stream drops, the chat can retry the same turn ID.
+
+Choose **Tool retry demo** and send the starter message. The first ownership check waits 1.5 seconds and fails, then the retry verifies ownership and the agent returns the human-review decision. Check the stream against a running app with `node scripts/smoke-stream.mjs <app-url>`.
 
 The customer-facing response never mentions synthetic data, database internals, LangGraph, or tool names. If ownership is not verified, the agent asks for the exact missing verification detail without revealing order contents.
 

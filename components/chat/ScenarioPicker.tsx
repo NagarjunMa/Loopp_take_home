@@ -6,11 +6,13 @@ import type { DemoScenario } from "@/lib/db/types";
 export function ScenarioPicker({
   scenarios,
   activeScenarioId,
+  disabled,
   onSelect,
   onReset,
 }: {
   scenarios: DemoScenario[];
   activeScenarioId?: string;
+  disabled: boolean;
   onSelect: (scenario: DemoScenario) => void;
   onReset: () => void;
 }) {
@@ -24,6 +26,7 @@ export function ScenarioPicker({
         <button
           type="button"
           onClick={onReset}
+          disabled={disabled}
           className="inline-flex h-9 items-center justify-center gap-2 rounded-md border border-zinc-300 px-3 text-sm font-medium text-zinc-700 transition hover:bg-zinc-50"
           title="Reset demo conversations"
         >
@@ -37,6 +40,7 @@ export function ScenarioPicker({
             key={scenario.id}
             type="button"
             onClick={() => onSelect(scenario)}
+            disabled={disabled}
             className={`h-10 shrink-0 rounded-md border px-3 text-sm font-medium transition ${
               activeScenarioId === scenario.id
                 ? "border-teal-700 bg-teal-50 text-teal-900"

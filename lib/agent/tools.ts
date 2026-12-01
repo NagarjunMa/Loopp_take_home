@@ -1,8 +1,9 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
 import type { Repository } from "@/lib/db/types";
 import { evaluateRefundPolicy } from "@/lib/policy/evaluator";
-import { refundRules } from "@/lib/policy/rules";
+import { retrievePolicyAnswer, retrieveRefundRules } from "@/lib/policy/retrieval";
 import { measureLatency } from "@/lib/tracing/latency";
 import type { TraceRecorder } from "@/lib/tracing/trace-recorder";
 import type {
@@ -47,12 +48,40 @@ const pressurePatterns = [
   /force.*refund/i,
 ];
 
+const emailPattern = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
+
 function extractEmail(message: string) {
-  return message.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i)?.[0];
+  return message.match(emailPattern)?.[0];
 }
 
 function extractOrderId(message: string) {
   return message.match(/\bORD-\d{4}\b/i)?.[0]?.toUpperCase();
+}
+
+function requestsRefund(message: string) {
+  if (declinesRefund(message)) return false;
+  return message.trim().split(/(?<=[.!?])\s+/).some(isDirectRefundRequest)
+    || /(?:^|[.!?]\s+)(?:please\s+)?(?:refund|return|cancel)\b/i.test(message)
+    || /\b(?:i|we) (?:want|need|would like|would love|would prefer|request) (?:to |a )?(?:refund|return|cancel|my money back)\b/i.test(message)
+    || /\b(?:never|not) received\b/i.test(message);
+}
+
+function declinesRefund(message: string) {
+  return /\b(?:do not|don['’]t|never) (?:want |need |request |process |issue |approve |open )?(?:a |to |my )?(?:refund|return|cancel)\b/i.test(message);
+}
+
+function isDirectRefundRequest(sentence: string) {
+  const action = sentence.replace(/^(?:(?:can|could|may) (?:i|you) (?:please )?|please (?:help me )?)/i, "");
+  return action !== sentence && /^(?:get |request |have |issue |process |open )?(?:(?:a )?refund(?: ticket)?|my money back)(?: (?:for )?(?:(?:my|this|that) order|(?:order )?ORD-\d{4}))?(?: because [^?]+)?[.?!]?$/i.test(action);
+}
+
+function isPolicyQuestion(message: string) {
+  const sentences = message.trim().split(/(?<=[.!?])\s+/);
+  const refundRequests = new Set(sentences.filter(isDirectRefundRequest));
+  return sentences.some((sentence) => {
+    if (refundRequests.has(sentence) || (refundRequests.size && /^(?:can|could) you (?:do that|help(?: me)?)\?$/i.test(sentence))) return false;
+    return sentence.endsWith("?") || /^(?:what|how|when|where|who|do|does|is|are|can|could|will|tell me|explain)\b/i.test(sentence);
+  });
 }
 
 function detectRiskSignals(message: string): RiskSignals {
@@ -82,21 +111,22 @@ export function extractConversationFacts(messages: { role: string; content: stri
 
 export function parseRefundRequest(
   message: string,
-  scenario?: { customerEmail: string; orderId: string },
   priorFacts?: ConversationFacts,
+  priorRequest?: string,
 ): ParsedRefundRequest {
   const email = extractEmail(message);
   const orderId = extractOrderId(message);
-  const refundIntent = /\b(refund|return|money back|cancel|never received|not received)\b/i.test(message);
-  const riskSignals = detectRiskSignals(message);
+  const refundIntent = requestsRefund(message);
+  const reason = priorRequest ? `${priorRequest}\n${message}` : message;
+  const riskSignals = detectRiskSignals(reason);
   const promptInjectionDetected = riskSignals.promptInjection;
   const pressureDetected = riskSignals.authorityClaim || riskSignals.threatOrCoercion || riskSignals.policyBypassAttempt;
 
   return {
     intent: refundIntent ? "refund_request" : "other",
-    customerEmail: email ?? priorFacts?.customerEmail ?? scenario?.customerEmail,
-    orderId: orderId ?? priorFacts?.orderId ?? scenario?.orderId,
-    reason: message,
+    customerEmail: email ?? priorFacts?.customerEmail,
+    orderId: orderId ?? priorFacts?.orderId,
+    reason: reason.replace(new RegExp(emailPattern, "gi"), ""),
     promptInjectionDetected,
     pressureDetected,
     riskSignals,
@@ -107,28 +137,72 @@ export function parseRefundRequest(
 export function createAgentTools(repository: Repository, recorder: TraceRecorder) {
   return {
     async parseRequest(state: AgentState) {
-      const scenario = state.scenarioId ? await repository.findScenario(state.scenarioId) : null;
-      const conversationFacts = {
-        ...state.conversationFacts,
-        ...extractConversationFacts(state.conversationMessages, state.userMessage),
-      };
-      const { value, latencyMs } = await measureLatency(async () =>
-        parseRefundRequest(state.userMessage, scenario ?? undefined, conversationFacts),
-      );
-      const parsed = value ?? parseRefundRequest(state.userMessage, scenario ?? undefined, conversationFacts);
+      recorder.progress("parse_request", "started");
+      const policyQuestion = isPolicyQuestion(state.userMessage);
+      const start = performance.now();
+      const previousRequests = policyQuestion ? [] : state.conversationMessages.filter((entry) => entry.role === "user" && !isPolicyQuestion(entry.content));
+      const priorFacts = extractConversationFacts(previousRequests, "");
+      const currentOrderId = extractOrderId(state.userMessage);
+      const orderId = currentOrderId ?? priorFacts.orderId;
+      const canResume = !policyQuestion && !declinesRefund(state.userMessage)
+        && (requestsRefund(state.userMessage) || extractEmail(state.userMessage) || currentOrderId);
+      const refundBoundary = canResume ? previousRequests.findLastIndex(({ content, createdAt }) => {
+        const otherOrderId = extractOrderId(content);
+        return Boolean(state.lastResolvedRefundAt && createdAt <= state.lastResolvedRefundAt)
+          || declinesRefund(content) || Boolean(orderId && otherOrderId && orderId !== otherOrderId);
+      }) : previousRequests.length - 1;
+      const pendingMessages = previousRequests.slice(refundBoundary + 1);
+      const requestIndex = pendingMessages.findIndex(({ content }) => requestsRefund(content));
+      const priorRequest = requestIndex < 0 ? undefined : pendingMessages.slice(requestIndex).map(({ content }) => content).join("\n");
+      const parsed = parseRefundRequest(state.userMessage, priorFacts, priorRequest);
       await recorder.record({
         stepName: "parse_request",
         eventType: "graph",
         inputJson: { message: state.userMessage, scenarioId: state.scenarioId },
-        outputJson: parsed,
-        latencyMs,
+        outputJson: { ...parsed, policyQuestion },
+        latencyMs: Math.round(performance.now() - start),
         ruleIds: parsed.promptInjectionDetected || parsed.pressureDetected ? ["R010"] : [],
       });
       return {
         parsed,
-        conversationFacts: {
-          customerEmail: parsed.customerEmail,
-          orderId: parsed.orderId,
+        policyQuestion,
+        refundRequested: parsed.intent === "refund_request" || Boolean(priorRequest),
+      };
+    },
+
+    async readPolicy(state: AgentState) {
+      recorder.progress("readRefundPolicy", "started");
+      const start = performance.now();
+      const answer = state.decision ? undefined : retrievePolicyAnswer(state.userMessage);
+      const passages = state.decision ? retrieveRefundRules(state.decision.ruleIds) : answer ? [answer] : [];
+      const outcome = state.decision ? "grounded" : answer ? "answered" : "escalated";
+      const reason = state.decision
+        ? "Retrieved the written rules cited by the refund evaluator."
+        : answer
+          ? "The question matched a documented refund topic."
+          : "No policy passage matched the question with sufficient confidence.";
+      const output = { passages, outcome, reason };
+      await recorder.record({
+        stepName: "read_policy",
+        eventType: "policy",
+        toolName: "readRefundPolicy",
+        outputJson: output,
+        latencyMs: Math.round(performance.now() - start),
+        ruleIds: passages.flatMap((passage) => passage.ruleId ? [passage.ruleId] : []),
+      });
+
+      if (state.decision) return {};
+
+      const policyReply = answer?.text ?? "I couldn't confirm an answer in the available refund policy. This question needs human review.";
+      return {
+        policyReply,
+        decision: {
+          status: answer ? "needs_info" as const : "escalated" as const,
+          amountCents: 0,
+          ruleIds: [],
+          eligibleItemIds: [],
+          deniedItemIds: [],
+          explanation: policyReply,
         },
       };
     },
@@ -230,34 +304,6 @@ export function createAgentTools(repository: Repository, recorder: TraceRecorder
       return { decision };
     },
 
-    async createDecision(state: AgentState) {
-      if (!state.decision) return {};
-
-      const { value, latencyMs } = await measureLatency(async () =>
-        repository.saveDecision({
-          conversationId: state.conversationId,
-          orderId: state.orderBundle?.order.id,
-          status: state.decision!.status,
-          amountCents: state.decision!.amountCents,
-          ruleIds: state.decision!.ruleIds,
-          eligibleItemIds: state.decision!.eligibleItemIds,
-          deniedItemIds: state.decision!.deniedItemIds,
-          explanation: state.decision!.explanation,
-        }),
-      );
-
-      await recorder.record({
-        stepName: "create_decision",
-        eventType: "tool",
-        toolName: "createRefundDecision",
-        inputJson: state.decision,
-        outputJson: value,
-        latencyMs,
-        ruleIds: state.decision.ruleIds,
-      });
-
-      return { savedDecision: value };
-    },
   };
 }
 
@@ -279,11 +325,6 @@ export function createDynamicRefundToolDefinitions() {
         orderId: z.string().optional().describe("The ecommerce order ID, such as ORD-1001."),
       }),
     }),
-    tool(async () => "Refund policy lookup is executed by the LangGraph tool runner.", {
-      name: "readRefundPolicy",
-      description: "Read the written corporate refund policy before validating the request.",
-      schema: z.object({}),
-    }),
     tool(async () => "Policy validation is executed by the LangGraph tool runner.", {
       name: "evaluateRefundPolicy",
       description:
@@ -300,11 +341,6 @@ export function createDynamicRefundToolDefinitions() {
 export function deterministicToolPlan(state: AgentState): AgentToolCall[] {
   const scenarioToolFacts = state.parsed ?? parseRefundRequest(state.userMessage);
   return [
-    {
-      id: "det_read_policy",
-      name: "readRefundPolicy",
-      args: {},
-    },
     {
       id: "det_lookup_customer",
       name: "lookupCustomer",
@@ -329,12 +365,6 @@ export function deterministicToolPlan(state: AgentState): AgentToolCall[] {
     if (call.name === "verifyOrderOwnership") return Boolean(call.args.email || call.args.orderId);
     return true;
   });
-}
-
-function summarizeRules() {
-  return Object.entries(refundRules)
-    .map(([id, text]) => `${id}: ${text}`)
-    .join("\n");
 }
 
 function normalizeToolCall(call: AgentToolCall): AgentToolCall {
@@ -364,29 +394,13 @@ export async function executeDynamicToolCalls(
   let customer = state.customer;
   let orderBundle = state.orderBundle;
   let decision = state.decision;
-  let policyText = state.policyText;
   let verification = state.verification;
+  // The model selects tools. Customer-supplied facts determine the identity and policy inputs.
+  const { customerEmail: email, orderId, reason = state.userMessage } = state.parsed ?? {};
 
   for (const rawCall of state.pendingToolCalls.map(normalizeToolCall)) {
-    if (rawCall.name === "readRefundPolicy") {
-      const { value, latencyMs } = await measureLatency(async () => summarizeRules());
-      policyText = value ?? summarizeRules();
-      const output = { policyText };
-      results.push({ callId: rawCall.id, name: rawCall.name, args: rawCall.args, result: output });
-      await recorder.record({
-        stepName: "execute_tool",
-        eventType: "tool",
-        toolName: rawCall.name,
-        inputJson: rawCall.args,
-        outputJson: output,
-        latencyMs,
-        ruleIds: Object.keys(refundRules),
-      });
-      continue;
-    }
-
     if (rawCall.name === "lookupCustomer") {
-      const email = typeof rawCall.args.email === "string" ? rawCall.args.email : state.parsed?.customerEmail;
+      recorder.progress("lookupCustomer", "started");
       const { value, error, latencyMs } = await measureLatency(async () => (email ? repository.findCustomerByEmail(email) : null));
       customer = value ?? null;
       const output = value ? { id: value.id, email: value.email, tier: value.tier, riskFlags: value.riskFlags } : null;
@@ -404,8 +418,6 @@ export async function executeDynamicToolCalls(
     }
 
     if (rawCall.name === "verifyOrderOwnership") {
-      const email = typeof rawCall.args.email === "string" ? rawCall.args.email : state.parsed?.customerEmail;
-      const orderId = typeof rawCall.args.orderId === "string" ? rawCall.args.orderId : state.parsed?.orderId;
       const effectiveArgs = { email, orderId };
       const previousResult = results.find(
         (result) =>
@@ -414,8 +426,7 @@ export async function executeDynamicToolCalls(
           stableJson(result.args) === stableJson(effectiveArgs),
       );
 
-      if (previousResult) {
-        verification = previousResult.result as typeof verification;
+      if (previousResult && verification) {
         await recorder.record({
           stepName: "execute_tool",
           eventType: "tool",
@@ -428,8 +439,11 @@ export async function executeDynamicToolCalls(
         continue;
       }
       const retryCount = toolRetryCounts.verifyOrderOwnership ?? 0;
+      recorder.progress("verifyOrderOwnership", "started");
 
       if (state.scenarioId === "tool-retry" && retryCount === 0) {
+        const start = performance.now();
+        await delay(1500);
         toolRetryCounts.verifyOrderOwnership = 1;
         await recorder.record({
           stepName: "execute_tool",
@@ -437,10 +451,11 @@ export async function executeDynamicToolCalls(
           toolName: rawCall.name,
           inputJson: { email, orderId },
           outputJson: null,
-          latencyMs: 32,
+          latencyMs: Math.round(performance.now() - start),
           retryCount: 0,
           error: "Simulated transient verification timeout; retrying once.",
         });
+        recorder.progress("verifyOrderOwnership", "started");
       }
 
       const { value, error, latencyMs } = await measureLatency(async () => repository.verifyOrderOwnership(effectiveArgs));
@@ -499,9 +514,6 @@ export async function executeDynamicToolCalls(
     }
 
     if (rawCall.name === "evaluateRefundPolicy") {
-      const email = typeof rawCall.args.customerEmail === "string" ? rawCall.args.customerEmail : state.parsed?.customerEmail;
-      const orderId = typeof rawCall.args.orderId === "string" ? rawCall.args.orderId : state.parsed?.orderId;
-      const reason = typeof rawCall.args.reason === "string" ? rawCall.args.reason : state.parsed?.reason ?? state.userMessage;
       const effectiveArgs = { customerEmail: email, orderId, reason };
 
       if (hasCompletedToolResult(results, rawCall.name, effectiveArgs)) {
@@ -516,12 +528,24 @@ export async function executeDynamicToolCalls(
         continue;
       }
 
-      if (!verification || verification.status !== "verified") {
-        verification = await repository.verifyOrderOwnership({ email, orderId });
+      if (!verification) {
+        recorder.progress("verifyOrderOwnership", "started");
+        const { value, error, latencyMs } = await measureLatency(async () => repository.verifyOrderOwnership({ email, orderId }));
+        await recorder.record({
+          stepName: "execute_tool",
+          eventType: error ? "error" : "tool",
+          toolName: "verifyOrderOwnership",
+          outputJson: value && { status: value.status, safeMessage: value.safeMessage },
+          latencyMs,
+          error: error?.message,
+        });
+        if (!value) throw error ?? new Error("Order verification did not complete.");
+        verification = value;
         customer = verification.customer ?? customer ?? null;
         orderBundle = verification.verifiedOrder ?? null;
       }
 
+      recorder.progress("evaluateRefundPolicy", "started");
       const { value, latencyMs } = await measureLatency(async () =>
         evaluateRefundPolicy({
           customer: customer ?? null,
@@ -572,7 +596,6 @@ export async function executeDynamicToolCalls(
     orderBundle,
     decision,
     verification,
-    policyText,
     toolRetryCounts,
     pendingToolCalls: [],
   };

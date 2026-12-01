@@ -15,6 +15,14 @@ export function DecisionSummary({
 }: {
   decision?: { status: DecisionStatus; amountCents: number; ruleIds: string[] };
 }) {
+  if (decision?.status === "needs_info" && decision.ruleIds.length === 0) {
+    return (
+      <div className="rounded-lg border border-zinc-200 bg-white p-4 text-sm font-semibold text-zinc-950">
+        Policy question answered
+      </div>
+    );
+  }
+
   if (!decision) {
     return (
       <div className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-600">

@@ -6,8 +6,11 @@
     "dev": "next dev",
     "build": "next build --webpack",
     "start": "next start",
+    "db:setup": "psql -X --set=ON_ERROR_STOP=1 --single-transaction --file=supabase/migrations/0001_initial_schema.sql --file=supabase/migrations/20261201215804_scoped_conversation_turns.sql --file=supabase/seed.sql",
+    "db:verify": "psql -X --set=ON_ERROR_STOP=1 --file=supabase/verify.sql",
     "lint": "eslint",
-    "test": "vitest run"
+    "test": "vitest run",
+    "smoke:chat": "node scripts/smoke-chat.mjs"
   },
   "dependencies": {
     "@langchain/langgraph": "^1.3.7",

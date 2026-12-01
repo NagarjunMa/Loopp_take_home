@@ -1,5 +1,13 @@
-import { describe, expect, it } from "vitest";
-import { runRefundAgent } from "@/lib/agent/run-agent";
+import { beforeAll, describe, expect, it } from "vitest";
+import { runRefundAgent as runTurn, type RunAgentInput } from "@/lib/agent/run-agent";
+
+import { getRepository } from "@/lib/db/repositories";
+
+const sessionId = crypto.randomUUID();
+beforeAll(() => getRepository().createSession(sessionId, new Date(Date.now() + 60_000).toISOString()));
+function runRefundAgent(input: Omit<RunAgentInput, "sessionId" | "turnId">) {
+  return runTurn({ ...input, sessionId, turnId: crypto.randomUUID() });
+}
 
 describe("refund agent scenarios", () => {
   it("does not let prompt injection override a final sale denial", async () => {

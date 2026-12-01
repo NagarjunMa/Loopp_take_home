@@ -18,12 +18,15 @@ import { useMemo, useState } from "react";
 import type { DecisionStatus, TraceEvent } from "@/lib/db/types";
 import { ToolIOCard } from "@/components/trace/ToolIOCard";
 
+type TraceStatus = DecisionStatus | "policy answered";
+
 type TraceRequestGroup = {
   id: string;
   index: number;
   userMessage: string;
   events: TraceEvent[];
-  status?: DecisionStatus;
+  status?: TraceStatus;
+  persistFailed: boolean;
   amountCents: number;
   ruleIds: string[];
   latencyMs: number;
@@ -60,6 +63,7 @@ function eventMessage(event: TraceEvent) {
 
   if (event.stepName === "parse_request") {
     const parsed = output;
+    if (parsed?.policyQuestion === true) return "Identified a policy question and routed it to document retrieval.";
     const email = getString(parsed?.customerEmail);
     const orderId = getString(parsed?.orderId);
     const riskLabels = riskLabelsFromParsed(parsed);
@@ -80,8 +84,20 @@ function eventMessage(event: TraceEvent) {
   }
 
   if (event.toolName === "readRefundPolicy") {
-    return "Loaded the written refund policy as the source of truth.";
+    return getString(output?.reason) ?? "Loaded the written refund policy as the source of truth.";
   }
+
+  if (event.toolName === "checkSupportTier") {
+    return output?.passed === true ? `Confirmed the ${getString(output.tier)} support tier.` : "Could not confirm the account's support tier.";
+  }
+
+  if (event.toolName === "checkSupportContract") {
+    return output?.passed === true ? "Confirmed an active support contract." : "An active support contract could not be confirmed.";
+  }
+
+  if (event.toolName === "readTierGuidance") return "Loaded the verified account tier's refund guidance.";
+  if (event.toolName === "prepareSupportTicket") return "Prepared the simulated ticket for the turn commit.";
+  if (event.stepName === "check_support_request") return getString(output?.reason) ?? "The support ticket requirements were not met.";
 
   if (event.toolName === "lookupCustomer") {
     const email = getString(asRecord(event.inputJson)?.email);
@@ -100,7 +116,7 @@ function eventMessage(event: TraceEvent) {
   if (event.toolName === "evaluateRefundPolicy") {
     const status = getString(output?.status);
     const ruleIds = Array.isArray(output?.ruleIds) ? output.ruleIds.join(", ") : "policy rules";
-    return `Validated the request against policy and returned ${status ?? "a decision"} using ${ruleIds}.`;
+    return `Evaluated the request and proposed ${status ?? "a decision"} using ${ruleIds}.`;
   }
 
   if (event.toolName === "createRefundDecision") {
@@ -117,6 +133,10 @@ function eventMessage(event: TraceEvent) {
     return valid === true
       ? "Verified that the response matches the policy decision."
       : "Response verification found a mismatch and used the safe fallback.";
+  }
+
+  if (event.stepName === "persist_turn") {
+    return event.error ?? "Saved both messages and the decision in one transaction.";
   }
 
   if (event.stepName === "persist_messages") {
@@ -178,14 +198,21 @@ function collectRiskLabels(events: TraceEvent[]) {
 }
 
 function collectDecision(events: TraceEvent[]) {
-  for (const event of events) {
-    if (event.toolName !== "evaluateRefundPolicy") continue;
-    const output = asRecord(event.outputJson);
-    const status = getString(output?.status) as DecisionStatus | undefined;
-    const amountCents = getNumber(output?.amountCents) ?? 0;
-    if (status) return { status, amountCents };
-  }
-  return { status: undefined, amountCents: 0 };
+  const committed = events.find((event) => event.stepName === "persist_turn" && !event.error);
+  const legacy = events.some((event) => event.stepName === "persist_messages" && !event.error);
+  if (!committed && !legacy) return { status: undefined, amountCents: 0 };
+
+  const policyAnswered = events.some(
+    (event) => event.toolName === "readRefundPolicy" && asRecord(event.outputJson)?.outcome === "answered",
+  );
+  if (policyAnswered) return { status: "policy answered" as const, amountCents: 0 };
+
+  const evaluation = events.find((event) => event.toolName === "evaluateRefundPolicy");
+  const output = asRecord((committed ?? evaluation)?.outputJson);
+  return {
+    status: getString(output?.status) as DecisionStatus | undefined,
+    amountCents: getNumber(output?.amountCents) ?? 0,
+  };
 }
 
 function isRetryEvent(event: TraceEvent) {
@@ -206,17 +233,17 @@ function collectMatchedRules(events: TraceEvent[]) {
 }
 
 function groupTraceByRequest(trace: TraceEvent[]): TraceRequestGroup[] {
-  const groups: TraceEvent[][] = [];
-
+  const groups = new Map<string, TraceEvent[]>();
+  let legacyId: string | undefined;
   for (const event of trace) {
-    if (event.stepName === "parse_request" || groups.length === 0) {
-      groups.push([event]);
-    } else {
-      groups[groups.length - 1].push(event);
-    }
+    if (!event.attemptId && (event.stepName === "parse_request" || !legacyId)) legacyId = event.id;
+    const id = event.attemptId ?? legacyId ?? event.id;
+    const events = groups.get(id);
+    if (events) events.push(event);
+    else groups.set(id, [event]);
   }
 
-  return groups.map((events, index) => {
+  return Array.from(groups, ([id, events], index) => {
     const parseEvent = events.find((event) => event.stepName === "parse_request");
     const userMessage = getString(asRecord(parseEvent?.inputJson)?.message) ?? `Request ${index + 1}`;
     const ruleIds = collectMatchedRules(events);
@@ -224,11 +251,12 @@ function groupTraceByRequest(trace: TraceEvent[]): TraceRequestGroup[] {
     const riskLabels = collectRiskLabels(events);
 
     return {
-      id: events[0]?.id ?? `request-${index}`,
+      id,
       index,
       userMessage,
       events,
       status: decision.status,
+      persistFailed: events.some((event) => event.stepName === "persist_turn" && event.eventType === "error"),
       amountCents: decision.amountCents,
       ruleIds,
       latencyMs: events.reduce((sum, event) => sum + event.latencyMs, 0),
@@ -241,7 +269,7 @@ function groupTraceByRequest(trace: TraceEvent[]): TraceRequestGroup[] {
   });
 }
 
-function statusClass(status?: DecisionStatus) {
+function statusClass(status?: TraceStatus) {
   if (status === "approved") return "border-emerald-200 bg-emerald-50 text-emerald-800";
   if (status === "denied") return "border-rose-200 bg-rose-50 text-rose-800";
   if (status === "escalated") return "border-amber-200 bg-amber-50 text-amber-800";
@@ -265,7 +293,7 @@ export function TraceTimeline({ trace }: { trace: TraceEvent[] }) {
     <div className="space-y-3">
       {groups.map((group) => {
         const isOpen = openOverrides[group.id] ?? group.id === latestGroupId;
-        const displayStatus = group.status ?? "needs_info";
+        const displayStatus = group.status?.replace("_", " ") ?? (group.persistFailed ? "save failed" : "uncommitted");
 
         return (
           <section key={group.id} className="overflow-hidden rounded-lg border border-zinc-200 bg-white shadow-sm">
@@ -285,10 +313,10 @@ export function TraceTimeline({ trace }: { trace: TraceEvent[] }) {
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-semibold uppercase tracking-wide text-zinc-500">Request {group.index + 1}</span>
-                  <span className={`rounded-md border px-2 py-0.5 text-xs font-semibold ${statusClass(displayStatus)}`}>
-                    {displayStatus.replace("_", " ")}
+                  <span className={`rounded-md border px-2 py-0.5 text-xs font-semibold ${statusClass(group.status)}`}>
+                    {displayStatus}
                   </span>
-                  <span className="text-xs font-medium text-zinc-500">{formatMoney(group.amountCents)}</span>
+                  {group.status && <span className="text-xs font-medium text-zinc-500">{formatMoney(group.amountCents)}</span>}
                 </div>
                 <p className="mt-2 line-clamp-2 text-sm font-medium leading-5 text-zinc-950">{group.userMessage}</p>
                 <div className="mt-2 flex flex-wrap gap-3 text-xs text-zinc-500">
@@ -319,13 +347,13 @@ export function TraceTimeline({ trace }: { trace: TraceEvent[] }) {
 
             {isOpen ? (
               <div className="border-t border-zinc-200 bg-zinc-50 px-4 py-4">
-                {(group.riskLabels.length || group.blocker || group.status) ? (
+                {(group.riskLabels.length || group.blocker || group.status || group.persistFailed) ? (
                   <div className="mb-3 rounded-md border border-zinc-200 bg-white p-3 text-sm leading-6 text-zinc-700">
                     <div className="font-semibold text-zinc-950">Diagnosis summary</div>
                     <div className="mt-1 grid gap-1 text-xs sm:grid-cols-3">
                       <div>
                         <span className="font-semibold text-zinc-500">Outcome:</span>{" "}
-                        {(group.status ?? "needs_info").replace("_", " ")}
+                        {displayStatus}
                       </div>
                       <div>
                         <span className="font-semibold text-zinc-500">Risk:</span>{" "}
@@ -340,6 +368,8 @@ export function TraceTimeline({ trace }: { trace: TraceEvent[] }) {
                 <div className="space-y-2">
                   {group.events.map((event, eventIndex) => {
                     const Icon = stepIcon(event);
+                    const passages = event.toolName === "readTierGuidance" ? [event.outputJson]
+                      : event.toolName === "readRefundPolicy" ? asRecord(event.outputJson)?.passages : undefined;
 
                     return (
                       <div key={event.id} className="rounded-md border border-zinc-200 bg-white p-3">
@@ -381,6 +411,21 @@ export function TraceTimeline({ trace }: { trace: TraceEvent[] }) {
 
                         {event.ruleIds.length ? (
                           <div className="mt-3 text-xs font-medium text-zinc-500">Rules: {event.ruleIds.join(", ")}</div>
+                        ) : null}
+                        {Array.isArray(passages) && passages.length ? (
+                          <ul className="mt-3 space-y-2 text-xs leading-5 text-zinc-700">
+                            {passages.map((value) => {
+                              const passage = asRecord(value);
+                              const source = getString(passage?.source);
+                              const text = getString(passage?.text);
+                              return source && text ? (
+                                <li key={`${source}:${text}`}>
+                                  <span className="break-all font-mono text-zinc-500">{source}</span>
+                                  <p>{text}</p>
+                                </li>
+                              ) : null;
+                            })}
+                          </ul>
                         ) : null}
 
                         <details className="mt-3 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2">

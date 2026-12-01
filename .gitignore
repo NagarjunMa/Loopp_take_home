@@ -32,6 +32,11 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+!.env.example
+
+# database exports can contain customer messages and trace data
+/supabase/backups/
+/supabase/.temp/
 
 # vercel
 .vercel
