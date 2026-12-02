@@ -66,6 +66,52 @@ it("asks for a new order when the customer changes targets before verification",
   expect(selected.ticketId).toMatch(/^SUP-/);
 });
 
+it.each([
+  "order number 1002",
+  "order #1 0 0 2",
+  "order number one zero zero two",
+  "O. R. D. one oh oh two",
+])(
+  "switches the pending refund to a dictated %s",
+  async (reference) => {
+    const chat = await chatSession();
+    const first = await chat("I need a refund for order ORD-1001.");
+    const switched = await chat(`I want to refund ${reference}`, first.conversationId);
+    expect(switched.decision.status).toBe("needs_info");
+    expect(switched.trace.find((event) => event.stepName === "parse_request")?.outputJson)
+      .toMatchObject({ orderId: "ORD-1002" });
+
+    const result = await chat("The purchase email is owen.final@example.com.", first.conversationId);
+    expect(result.decision).toMatchObject({ status: "denied", ruleIds: ["R002"] });
+    expect(result.ticketId).toBeUndefined();
+  },
+);
+
+it.each([
+  "Sorry, I meant order number 100.",
+  "Sorry, I meant order number 100?",
+  "Sorry, I meant O. R. D. 10023.",
+  "Sorry, I meant 100.",
+  "Can you refund order number 100?",
+])("clears the pending order when a dictated correction is unreadable: %s", async (correction) => {
+  const chat = await chatSession();
+  const first = await chat("Please refund ORD-1001.");
+  const switched = await chat(correction, first.conversationId);
+  expect(switched.decision.status).toBe("needs_info");
+  expect(switched.assistantMessage).toMatch(/order number/i);
+
+  const followUp = await chat("My purchase email is maya.chen@example.com.", first.conversationId);
+  expect(followUp.decision.status).toBe("needs_info");
+  expect(followUp.ticketId).toBeUndefined();
+});
+
+it("does not use the first order in a message with an unreadable correction", async () => {
+  const chat = await chatSession();
+  const result = await chat("Please refund ORD-1001. I meant order number 100. My email is maya.chen@example.com.");
+  expect(result.decision.status).toBe("needs_info");
+  expect(result.ticketId).toBeUndefined();
+});
+
 it("does not resume a merchandise ticket after switching to shipping only", async () => {
   const chat = await chatSession();
   const first = await chat("Please refund ORD-1001.");

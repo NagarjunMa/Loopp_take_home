@@ -49,7 +49,29 @@ const pressurePatterns = [
 ];
 
 const emailPattern = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
-const correction = /\b(?:i meant|we meant|make that|correction)\b/i;
+const correctionPhrase = "(?:i meant|we meant|make that|correction)";
+const correction = new RegExp(`\\b${correctionPhrase}\\b`, "i");
+const digitWords = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
+const spokenDigit = `(?:\\d|\\b(?:${digitWords.join("|")}|oh)\\b)`;
+const orderPrefix = "o[ .-]*r[ .-]*d";
+const spokenOrderNumber = new RegExp(
+  `\\b(?:order(?:\\s+(?:number|id))?[\\s:#]+(?:is\\s+)?(?:ORD[-\\s]*)?|${orderPrefix}[ .:#-]*)(${spokenDigit}(?:[ .-]*${spokenDigit}){3})(?!\\w|[ .-]*${spokenDigit})`,
+  "gi",
+);
+const unreadableOrderReference = new RegExp(
+  `\\b(?:order\\s+(?:number|id)\\b|order\\s*#|order\\s+(?=${spokenDigit})|${orderPrefix}(?!-\\d{4}\\b(?![ .-]*\\d))(?:[ .:#-]+|$)|${correctionPhrase}[\\s,:#-]+(?=${spokenDigit}))`,
+  "i",
+);
+
+function normalizeOrderReferences(message: string) {
+  return message.replace(spokenOrderNumber, (_, number: string) => {
+    const digits = number.match(new RegExp(spokenDigit, "gi")) ?? [];
+    return `ORD-${digits.map((digit) => {
+      if (/^\d$/.test(digit)) return digit;
+      return digit.toLowerCase() === "oh" ? 0 : digitWords.indexOf(digit.toLowerCase());
+    }).join("")}`;
+  });
+}
 
 function extractEmail(message: string) {
   return message.match(emailPattern)?.[0];
@@ -64,11 +86,15 @@ function refundClauses(message: string) {
 }
 
 function refundTarget(message: string) {
-  const clauses = refundClauses(message);
-  const corrected = clauses.findLast((clause) => correction.test(clause) && orderIds(clause).length > 0);
+  const normalized = normalizeOrderReferences(message.replace(new RegExp(emailPattern, "gi"), ""));
+  const clauses = refundClauses(normalized);
+  const corrected = clauses.findLast((clause) =>
+    correction.test(clause) && (orderIds(clause).length > 0 || unreadableOrderReference.test(clause)),
+  );
   const requested = clauses.filter(requestsRefund).flatMap(orderIds);
-  const ids = [...new Set(corrected ? orderIds(corrected) : requested.length ? requested : orderIds(message))];
-  return { orderId: ids.length === 1 ? ids[0] : undefined, ambiguous: ids.length > 1 };
+  const ids = [...new Set(corrected ? orderIds(corrected) : requested.length ? requested : orderIds(normalized))];
+  const unreadable = unreadableOrderReference.test(corrected ?? normalized);
+  return { orderId: !unreadable && ids.length === 1 ? ids[0] : undefined, ambiguous: ids.length > 1, unreadable };
 }
 
 function requestsRefund(message: string) {
@@ -84,8 +110,14 @@ function declinesRefund(message: string) {
 }
 
 function isDirectRefundRequest(sentence: string) {
-  const action = sentence.replace(/^(?:(?:can|could|may) (?:i|you) (?:please )?|please (?:help me )?)/i, "");
-  return action !== sentence && /^(?:get |request |have |issue |process |open )?(?:(?:a )?refund(?: ticket)?|my money back)(?: (?:for )?(?:(?:my|this|that) order|(?:order )?ORD-\d{4}))?(?: because [^?]+)?[.?!]?$/i.test(action);
+  const normalized = normalizeOrderReferences(sentence);
+  const action = normalized.replace(/^(?:(?:can|could|may) (?:i|you) (?:please )?|please (?:help me )?)/i, "");
+  if (action === normalized) return false;
+  const request = action.match(/^(?:get |request |have |issue |process |open )?(?:(?:a )?refund(?: ticket)?|my money back)\b(.*)$/i);
+  if (!request) return false;
+  const target = request[1];
+  return /^(?: (?:for )?(?:(?:my|this|that) order|(?:order )?ORD-\d{4}))?(?: because [^?]+)?[.?!]?$/i.test(target)
+    || (/^ (?:for )?(?:(?:my|this|that) )?order\b/i.test(target) && unreadableOrderReference.test(target));
 }
 
 function isPolicyQuestion(message: string) {
@@ -111,7 +143,9 @@ function requestsChargeRefund(message: string) {
 }
 
 function routesToPolicy(message: string) {
-  return isPolicyQuestion(message) || requestsChargeRefund(message);
+  if (requestsChargeRefund(message)) return true;
+  if (!isPolicyQuestion(message)) return false;
+  return !(correction.test(message) && refundTarget(message).unreadable);
 }
 
 function detectRiskSignals(message: string): RiskSignals {
@@ -132,9 +166,9 @@ function extractConversationFacts(messages: { content: string }[]): Conversation
   const facts: ConversationFacts = {};
   for (const { content: message } of messages) {
     const email = extractEmail(message);
-    const { orderId, ambiguous } = refundTarget(message);
+    const { orderId, ambiguous, unreadable } = refundTarget(message);
     if (email) facts.customerEmail = email;
-    if (orderId || ambiguous) facts.orderId = orderId;
+    if (orderId || ambiguous || unreadable) facts.orderId = orderId;
   }
   return facts;
 }
@@ -145,7 +179,7 @@ export function parseRefundRequest(
   priorRequest?: string,
 ): ParsedRefundRequest {
   const email = extractEmail(message);
-  const { orderId, ambiguous } = refundTarget(message);
+  const { orderId, ambiguous, unreadable } = refundTarget(message);
   const refundIntent = requestsRefund(message);
   const reason = priorRequest ? `${priorRequest}\n${message}` : message;
   const riskSignals = detectRiskSignals(reason);
@@ -155,7 +189,7 @@ export function parseRefundRequest(
   return {
     intent: refundIntent ? "refund_request" : "other",
     customerEmail: email ?? priorFacts?.customerEmail,
-    orderId: ambiguous ? undefined : orderId ?? priorFacts?.orderId,
+    orderId: ambiguous || unreadable ? undefined : orderId ?? priorFacts?.orderId,
     reason: reason.replace(new RegExp(emailPattern, "gi"), ""),
     promptInjectionDetected,
     pressureDetected,
@@ -179,13 +213,13 @@ export function createAgentTools(recorder: TraceRecorder) {
       // A new order or a narrower refund scope ends the previous pending request.
       const openRequests = differentOrder.test(state.userMessage) ? [] : unsettledMessages
         .slice(Math.max(0, switchedRequest)).filter(({ content }) => !routesToPolicy(content));
-      const { orderId: currentOrderId, ambiguous } = refundTarget(state.userMessage);
+      const { orderId: currentOrderId, ambiguous, unreadable } = refundTarget(state.userMessage);
       const orderId = currentOrderId ?? extractConversationFacts(openRequests).orderId;
-      const canResume = !policyQuestion && !ambiguous && !declinesRefund(state.userMessage)
+      const canResume = !policyQuestion && !ambiguous && !unreadable && !declinesRefund(state.userMessage)
         && (requestsRefund(state.userMessage) || extractEmail(state.userMessage) || currentOrderId);
       const refundBoundary = canResume ? openRequests.findLastIndex(({ content }) => {
         const { orderId: otherOrderId, ambiguous: priorAmbiguous } = refundTarget(content);
-        const answeredOrderChoice = currentOrderId && orderIds(content).includes(currentOrderId);
+        const answeredOrderChoice = currentOrderId && orderIds(normalizeOrderReferences(content)).includes(currentOrderId);
         return declinesRefund(content) || (priorAmbiguous && !answeredOrderChoice) || Boolean(orderId && otherOrderId && orderId !== otherOrderId);
       }) : openRequests.length - 1;
       const pendingMessages = openRequests.slice(refundBoundary + 1);
@@ -195,10 +229,12 @@ export function createAgentTools(recorder: TraceRecorder) {
       priorFacts.customerEmail ??= previousRequests.map(({ content }) => extractEmail(content)).findLast(Boolean);
       const parsed = parseRefundRequest(state.userMessage, priorFacts, priorRequest);
       const refundRequested = parsed.intent === "refund_request" || Boolean(priorRequest);
-      const clarification = ambiguous
-        ? "Which order should I evaluate for a refund? Please provide one order ID."
-        : !refundRequested && !parsed.promptInjectionDetected
-          ? "Tell me which order you want help with and what you’d like me to do." : undefined;
+      const clarification = unreadable
+        ? "I couldn’t read the order number. Please provide one order ID."
+        : ambiguous
+          ? "Which order should I evaluate for a refund? Please provide one order ID."
+          : !refundRequested && !parsed.promptInjectionDetected
+            ? "Tell me which order you want help with and what you’d like me to do." : undefined;
       await recorder.record({
         stepName: "parse_request",
         eventType: "graph",
