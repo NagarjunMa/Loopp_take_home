@@ -7,7 +7,7 @@ import { VoiceControls } from "@/components/chat/VoiceControls";
 import { ScenarioPicker } from "@/components/chat/ScenarioPicker";
 import { TracePanel } from "@/components/trace/TracePanel";
 import { readChatStream, type ChatProgress } from "@/lib/chat-stream";
-import { createBrowserVoice, idleVoice } from "@/lib/voice/browser-voice";
+import { createBrowserVoice, idleVoice, needsEmailReview } from "@/lib/voice/browser-voice";
 
 type DecisionView = { status: DecisionStatus; amountCents: number; ruleIds: string[] };
 
@@ -158,7 +158,14 @@ export function AppShell() {
           messages={messages} input={input} loading={loading || !sessionReady}
           awaitingReply={loading && Boolean(pendingTurn)} onInputChange={setInput} onSubmit={() => void submitMessage(input)}
           voiceControls={<VoiceControls voice={voiceState} disabled={loading || !sessionReady}
-            toggleMicrophone={() => { if (!busy.current && sessionReady) void voice.toggleMicrophone((text) => void submitMessage(text, true)); }}
+            toggleMicrophone={() => { if (!busy.current && sessionReady) void voice.toggleMicrophone((text) => {
+              if (needsEmailReview(text)) {
+                setInput(text);
+                setErrorMessage("Please correct the purchase email in the message box, then send it.");
+                return;
+              }
+              void submitMessage(text, true);
+            }); }}
             stopAudio={voice.stopAudio} sampleWaveform={voice.sampleWaveform} />}
         />
         <TracePanel trace={trace} decision={decision} progress={progress} usingDemoMemoryStore={usingDemoMemoryStore} />

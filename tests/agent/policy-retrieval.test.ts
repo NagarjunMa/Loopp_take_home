@@ -14,6 +14,10 @@ async function chat(message: string, conversation?: Pick<RunAgentInput, "session
 describe("refund policy retrieval", () => {
   it.each([
     ["Gold", "What is the refund window for Gold members?"],
+    ["Gold", "Is the refund window for gold members"],
+    ["Gold", "What’s the refund window for Gold members?"],
+    ["Gold", "Can you tell me the refund window for Gold members?"],
+    ["Gold", "Refund window for Gold members?"],
     ["VIP", "How long does a VIP member have to return an item?"],
     ["Standard", "What's the return window for Standard customers?"],
     ["VIP", "What is the deadline for VIP members to return an item?"],
@@ -34,6 +38,7 @@ describe("refund policy retrieval", () => {
 
   it.each([
     "Do Gold members get reimbursed for international return shipping?",
+    "Is the refund window for Gold members extended for international shipping?",
     "Can you refund international shipping for my order ORD-1001?",
     "Can you refund ORD-1001? Can you also reimburse international shipping?",
   ])("escalates an unsupported question with existing order context: %s", async (question) => {

@@ -16,6 +16,18 @@ afterEach(() => {
 });
 
 describe("verified refund support workflow", () => {
+  it("acknowledges a spoken order number and clarifies an inquiry without opening a ticket", async () => {
+    const sessionId = await session();
+    let conversationId: string | undefined;
+    for (const message of ["I need to know about", "Order details o r d", "Order number 1012", "No I need to know the refund request for order 1012"]) {
+      const reply = await runRefundAgent({ sessionId, conversationId, turnId: crypto.randomUUID(), message });
+      conversationId = reply.conversationId;
+      expect(reply.ticketId).toBeUndefined();
+      if (message.includes("1012")) expect(reply.assistantMessage).toContain("I heard order ORD-1012");
+    }
+    const reply = await runRefundAgent({ sessionId, conversationId, turnId: crypto.randomUUID(), message: "Please refund my order." });
+    expect(reply.assistantMessage).toMatch(/email/i);
+  });
   it("checks ownership, tier and contract before issuing one replay-safe ticket", async () => {
     const sessionId = await session();
     const input = { sessionId, turnId: crypto.randomUUID(), message: "Please refund ORD-1001. My email is maya.chen@example.com." };

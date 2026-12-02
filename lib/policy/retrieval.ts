@@ -43,9 +43,10 @@ export async function retrievePolicyAnswer(question: string) {
 }
 
 function supportedPolicyTopic(question: string) {
-  const query = question.trim().toLowerCase().replace(/\s+/g, " ").replace(/[?.!]+$/, "");
+  const query = question.trim().toLowerCase().replace(/[\u2018\u2019]/g, "'")
+    .replace(/\s+/g, " ").replace(/[?.!]+$/, "");
   // Restrict answers to supported topics before ranking passages.
-  const tier = query.match(/^(?:what is|what's) the (?:refund|return) (?:window|policy) for (standard|gold|vip)(?: (?:tier|members|customers))?$/)?.[1];
+  const tier = query.match(/^(?:(?:(?:what is|what's|is|tell me about|can you tell me) )?the )?(?:refund|return) (?:window|policy) for (standard|gold|vip)(?: (?:tier|members|customers))?$/)?.[1];
   if (tier) return `${tier}-refund-guidance`;
   const member = query.match(/^how long (?:do|does) (?:a )?(standard|gold|vip) members? have to (?:return (?:an item|items)|request a refund)$/)?.[1];
   const deadline = query.match(/^what(?: is|'s) the deadline for (standard|gold|vip) members? to (?:return an item|request a refund)$/)?.[1];

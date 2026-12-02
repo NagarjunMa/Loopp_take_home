@@ -1,3 +1,4 @@
+import { normalizeOrderReferences, orderPrefix, spokenDigit } from "@/lib/order-reference";
 import { setTimeout as delay } from "node:timers/promises";
 import { tool } from "@langchain/core/tools";
 import { z } from "zod";
@@ -51,27 +52,11 @@ const pressurePatterns = [
 const emailPattern = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
 const correctionPhrase = "(?:i meant|we meant|make that|correction|(?:change|correct|switch|update) (?:the |my |that )?order)";
 const correction = new RegExp(`\\b${correctionPhrase}\\b`, "i");
-const digitWords = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
-const spokenDigit = `(?:\\d|\\b(?:${digitWords.join("|")}|oh)\\b)`;
-const orderPrefix = "o[ .-]*r[ .-]*d";
-const spokenOrderNumber = new RegExp(
-  `\\b(?:(order)(?:\\s+(?:number|id))?[\\s:#]+(?:(?:is|to)\\s+)?(?:ORD[-\\s]*)?|${orderPrefix}[ .:#-]*)(${spokenDigit}(?:[ .-]*${spokenDigit}){3})(?!\\w|[ .-]*${spokenDigit})`,
-  "gi",
-);
 const unreadableOrderReference = new RegExp(
   `\\b(?:order\\s+(?:number|id)\\b|order\\s*#|order\\s+(?:is\\s+)?(?=${spokenDigit})|${orderPrefix}(?!-\\d{4}\\b(?![ .-]*\\d))(?:[ .:#-]+|$)|${correctionPhrase}[\\s,:#-]+(?=${spokenDigit}))`,
   "i",
 );
 
-function normalizeOrderReferences(message: string) {
-  return message.replace(spokenOrderNumber, (_, orderLabel: string | undefined, number: string) => {
-    const digits = number.match(new RegExp(spokenDigit, "gi")) ?? [];
-    return `${orderLabel ? "order " : ""}ORD-${digits.map((digit) => {
-      if (/^\d$/.test(digit)) return digit;
-      return digit.toLowerCase() === "oh" ? 0 : digitWords.indexOf(digit.toLowerCase());
-    }).join("")}`;
-  });
-}
 
 const bareOrderAnswer = new RegExp(
   `^(?:${orderPrefix}(?:[ .:#-]|$)|(?:(?:my|the|that) )?order(?: (?:number|id)\\b| *#| (?:is )?(?=${spokenDigit})))`,
@@ -248,12 +233,15 @@ export function createAgentTools(recorder: TraceRecorder) {
         : undefined;
       const refundRequested = parsed.intent === "refund_request" || Boolean(priorRequest)
         || Boolean(lastIntent && requestsRefund(lastIntent.content));
+      const knownOrder = parsed.orderId ?? extractConversationFacts(openRequests).orderId;
       const clarification = unreadable
         ? "I couldn’t read the order number. Please provide one order ID."
         : ambiguous
           ? "Which order should I evaluate for a refund? Please provide one order ID."
           : !refundRequested && !parsed.promptInjectionDetected
-            ? "Tell me which order you want help with and what you’d like me to do." : undefined;
+            ? knownOrder
+              ? `I heard order ${knownOrder}. I can check eligibility for a new refund. For the status of an existing refund request, please contact support. To start an eligibility check, say "Please refund my order."`
+              : "Tell me which order you want help with and what you’d like me to do." : undefined;
       await recorder.record({
         stepName: "parse_request",
         eventType: "graph",

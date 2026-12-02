@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createBrowserVoice } from "@/lib/voice/browser-voice";
+import { createBrowserVoice, needsEmailReview } from "@/lib/voice/browser-voice";
 
 class TestUtterance {
   onstart: (() => void) | null = null;
@@ -72,6 +72,23 @@ describe("browser voice", () => {
     expect(track.stop).toHaveBeenCalledOnce();
     expect(recognition.abort).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("formats dictated order digits in the preview and final message", async () => {
+    const state = vi.fn();
+    const submit = vi.fn();
+    await createBrowserVoice(state).toggleMicrophone(submit);
+    const recognition = TestRecognition.instances[0];
+    recognition.result("Ord one zero zero one", false);
+    expect(state).toHaveBeenLastCalledWith({ phase: "listening", transcript: "ORD-1001" });
+    recognition.result("Ord one zero zero one", true);
+    expect(submit).toHaveBeenCalledExactlyOnceWith("ORD-1001");
+  });
+
+  it("flags garbled purchase emails for editing without guessing identity", () => {
+    expect(needsEmailReview("Yeah got 108example.com")).toBe(true);
+    expect(needsEmailReview("A y a {dot} c h n at example.com")).toBe(true);
+    expect(needsEmailReview("My email is maya.chen@example.com")).toBe(false);
   });
 
   it("releases the microphone even if aborting recognition throws", async () => {

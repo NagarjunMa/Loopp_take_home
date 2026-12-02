@@ -1,3 +1,5 @@
+import { normalizeOrderReferences } from "@/lib/order-reference";
+
 type Recognition = {
   lang: string;
   interimResults: boolean;
@@ -41,10 +43,13 @@ function micError(error: string) {
 }
 
 function normalizeTranscript(text: string) {
-  return text.replace(
-    /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|\bo[ .-]*r[ .-]*d[ .-]*(\d(?:[ .-]*\d){3})(?![ .-]*\d)\b/gi,
-    (match, digits?: string) => digits ? `ORD-${digits.replace(/\D/g, "")}` : match,
-  );
+  return text.split(/([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})/gi)
+    .map((part, index) => index % 2 ? part : normalizeOrderReferences(part)).join("");
+}
+
+export function needsEmailReview(text: string) {
+  return !/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(text)
+    && /\b(?:dot|email)\b|[a-z0-9]\.(?:com|net|org|edu|io)\b/i.test(text);
 }
 
 export function createBrowserVoice(onState: (state: VoiceState) => void) {
@@ -130,7 +135,7 @@ export function createBrowserVoice(onState: (state: VoiceState) => void) {
           const transcript = entries.map((entry) => entry[0]?.transcript ?? "").join(" ").trim();
           const finalText = entries.filter((entry) => entry.isFinal).map((entry) => entry[0]?.transcript ?? "").join(" ").trim();
           if (!finalText) {
-            publish({ phase: "listening", transcript });
+            publish({ phase: "listening", transcript: normalizeTranscript(transcript) });
             return;
           }
           release(active);
