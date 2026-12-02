@@ -90,6 +90,8 @@ it.each([
 it.each([
   "Sorry, I meant order number 100.",
   "Sorry, I meant order number 100?",
+  "Sorry, I meant the order ending in 100.",
+  "Can you change the order number to 100?",
   "Sorry, I meant O. R. D. 10023.",
   "Sorry, I meant 100.",
   "Can you refund order number 100?",
@@ -103,6 +105,20 @@ it.each([
   const followUp = await chat("My purchase email is maya.chen@example.com.", first.conversationId);
   expect(followUp.decision.status).toBe("needs_info");
   expect(followUp.ticketId).toBeUndefined();
+});
+
+it("keeps a spoken correction phrased as a question on the pending refund", async () => {
+  const chat = await chatSession();
+  const first = await chat("Please refund ORD-1001.");
+  const switched = await chat("Sorry, I meant order number 1002?", first.conversationId);
+  expect(switched.decision.status).toBe("needs_info");
+  expect(switched.assistantMessage).toMatch(/purchase email|email address/i);
+
+  const result = await chat("The purchase email is maya.chen@example.com.", first.conversationId);
+  expect(result.decision).toMatchObject({ status: "denied", ruleIds: ["R008"] });
+  expect(result.trace.find((event) => event.stepName === "parse_request")?.outputJson)
+    .toMatchObject({ orderId: "ORD-1002" });
+  expect(result.ticketId).toBeUndefined();
 });
 
 it("does not use the first order in a message with an unreadable correction", async () => {
