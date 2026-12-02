@@ -103,6 +103,12 @@ The chat sends `Accept: text/event-stream` to `POST /api/chat`. Admin Trace show
 
 Choose **Tool retry demo** and send the starter message. The first ownership check waits 1.5 seconds and fails, then the retry verifies ownership and the agent returns the human-review decision. Check the stream against a running app with `node scripts/smoke-stream.mjs <app-url>`.
 
+### Live voice
+
+In desktop Chrome, turn on the microphone and speak one request. The waveform and partial transcript appear while you speak. When recognition finalizes, Loopp sends the transcript through the same chat session and speaks the committed reply. Turn the mic off to discard unfinished dictation. Use **Stop voice reply** to cancel playback or mute a reply that's still being prepared. Continue in the same chat by typing or turning on the microphone again.
+
+Microphone capture and speech processing use browser APIs. The browser may use its speech service for transcription. Loopp sends the transcript to the chat API and keeps text chat available when voice is unavailable.
+
 The customer-facing response never mentions synthetic data, database internals, LangGraph, or tool names. If ownership is not verified, the agent asks for the exact missing verification detail without revealing order contents.
 
 ## Verification
