@@ -213,7 +213,8 @@ function collectDecision(events: TraceEvent[]) {
 }
 
 function isRetryEvent(event: TraceEvent) {
-  return event.retryCount > 0 && event.eventType !== "llm";
+  return event.retryCount > 0 && (event.stepName !== "agent_decide_tools" ||
+    typeof asRecord(event.outputJson)?.providerAttempts === "number");
 }
 
 function collectMatchedRules(events: TraceEvent[]) {
@@ -242,7 +243,10 @@ function groupTraceByRequest(trace: TraceEvent[]): TraceRequestGroup[] {
 
   return Array.from(groups, ([id, events], index) => {
     const parseEvent = events.find((event) => event.stepName === "parse_request");
-    const userMessage = getString(asRecord(parseEvent?.inputJson)?.message) ?? `Request ${index + 1}`;
+    const parsed = asRecord(parseEvent?.outputJson);
+    const orderId = getString(parsed?.orderId);
+    const userMessage = parsed?.policyQuestion === true ? "Policy question"
+      : orderId ? `Refund request for ${orderId}` : `Request ${index + 1}`;
     const ruleIds = collectMatchedRules(events);
     const decision = collectDecision(events);
     const riskLabels = collectRiskLabels(events);
@@ -365,6 +369,10 @@ export function TraceTimeline({ trace }: { trace: TraceEvent[] }) {
                 <div className="space-y-2">
                   {group.events.map((event, eventIndex) => {
                     const Icon = stepIcon(event);
+                    const output = asRecord(event.outputJson);
+                    const tokenSource = getString(output?.tokenSource);
+                    const fallbackReason = getString(output?.fallbackReason);
+                    const similarity = getNumber(output?.similarity);
                     const passages = event.toolName === "readTierGuidance" ? [event.outputJson]
                       : event.toolName === "readRefundPolicy" ? asRecord(event.outputJson)?.passages : undefined;
 
@@ -390,7 +398,7 @@ export function TraceTimeline({ trace }: { trace: TraceEvent[] }) {
                               </div>
                               <p className="mt-1 text-sm leading-5 text-zinc-800">{eventMessage(event)}</p>
                               {event.error ? (
-                                <p className="mt-2 rounded-md bg-rose-50 px-3 py-2 text-xs leading-5 text-rose-800">{event.error}</p>
+                                <p className="mt-2 rounded-md bg-rose-50 px-3 py-2 text-xs leading-5 text-rose-800">{fallbackReason ?? event.error}</p>
                               ) : null}
                             </div>
                           </div>
@@ -406,6 +414,15 @@ export function TraceTimeline({ trace }: { trace: TraceEvent[] }) {
                           </div>
                         </div>
 
+                        {tokenSource ? (
+                          <p className="mt-3 text-xs text-zinc-600">
+                            {event.tokenInput} input tokens · {event.tokenOutput} output tokens
+                            {" · "}{tokenSource === "provider" ? "Reported by provider" : "Estimated"}
+                          </p>
+                        ) : null}
+                        {similarity !== undefined && output?.retrieval === "pgvector" ? (
+                          <p className="mt-3 text-xs text-zinc-600">pgvector similarity {similarity.toFixed(2)}</p>
+                        ) : null}
                         {event.ruleIds.length ? (
                           <div className="mt-3 text-xs font-medium text-zinc-500">Rules: {event.ruleIds.join(", ")}</div>
                         ) : null}
@@ -426,7 +443,7 @@ export function TraceTimeline({ trace }: { trace: TraceEvent[] }) {
                         ) : null}
 
                         <details className="mt-3 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2">
-                          <summary className="cursor-pointer text-xs font-semibold text-zinc-600">Advanced raw trace</summary>
+                          <summary className="cursor-pointer text-xs font-semibold text-zinc-600">Sanitized trace</summary>
                           <div className="mt-3 grid gap-2 md:grid-cols-2">
                             <ToolIOCard label="Input" value={event.inputJson ?? null} />
                             <ToolIOCard label="Output" value={event.outputJson ?? null} />

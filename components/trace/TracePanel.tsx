@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { DecisionStatus, TraceEvent } from "@/lib/db/types";
 import { DecisionSummary } from "@/components/trace/DecisionSummary";
 import { TraceTimeline } from "@/components/trace/TraceTimeline";
@@ -23,22 +23,30 @@ export function TracePanel({
   progress: ChatProgress[];
   usingDemoMemoryStore: boolean;
 }) {
+  const [expanded, setExpanded] = useState(true);
+  const panelId = useId();
   const progressList = useRef<HTMLOListElement>(null);
 
   useEffect(() => {
     const list = progressList.current;
     if (list) list.scrollTop = list.scrollHeight;
-  }, [progress.length]);
+  }, [expanded, progress.length]);
 
   return (
-    <aside className="flex min-h-[540px] flex-col bg-white">
+    <aside className={`flex flex-col bg-white ${expanded ? "min-h-[540px]" : ""}`}>
       <div className="border-b border-zinc-200 px-5 py-4">
-        <h2 className="text-base font-semibold text-zinc-950">Admin Trace</h2>
+        <h2 className="text-base font-semibold text-zinc-950">
+          <button type="button" aria-expanded={expanded} aria-controls={panelId}
+            onClick={() => setExpanded(!expanded)} className="flex w-full items-center justify-between gap-3 text-left">
+            Admin Trace
+            <span className="text-sm font-medium text-zinc-600">{expanded ? "Hide" : "Show"}</span>
+          </button>
+        </h2>
         <p className="text-sm text-zinc-600">
           Request-level lifecycle with tool/action taken, processing time, retries, cost, and policy matches.
         </p>
       </div>
-      <div className="flex-1 space-y-4 overflow-y-auto bg-zinc-100 px-5 py-5">
+      <div id={panelId} hidden={!expanded} className="flex-1 space-y-4 overflow-y-auto bg-zinc-100 px-5 py-5">
         {usingDemoMemoryStore ? (
           <div className="rounded-lg border border-sky-200 bg-sky-50 p-3 text-xs leading-5 text-sky-900">
             Running with the local in-memory demo store. Add Supabase env vars to persist traces in Postgres.

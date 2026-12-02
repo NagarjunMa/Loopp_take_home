@@ -16,6 +16,7 @@ describe("refund policy retrieval", () => {
     ["Gold", "What is the refund window for Gold members?"],
     ["VIP", "How long does a VIP member have to return an item?"],
     ["Standard", "What's the return window for Standard customers?"],
+    ["VIP", "What is the deadline for VIP members to return an item?"],
   ])("answers a %s policy question from the matching source", async (tier, question) => {
     const result = await chat(question);
 

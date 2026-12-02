@@ -1,6 +1,6 @@
 import type { Repository, TraceEvent, TraceEventType } from "@/lib/db/types";
 import { progressLabels, type ChatProgress } from "@/lib/chat-stream";
-import { estimateCostUsd, estimateTokens } from "@/lib/tracing/token-cost";
+import { estimateCostUsd } from "@/lib/tracing/token-cost";
 import { publicTracePayload } from "@/lib/tracing/public-trace";
 
 export type TraceRecorder = {
@@ -16,6 +16,7 @@ export type TraceRecorder = {
     retryCount?: number;
     error?: string;
     ruleIds?: string[];
+    usage?: { input: number; output: number };
   }): Promise<TraceEvent>;
   list(committedAt: string): Promise<TraceEvent[]>;
 };
@@ -40,10 +41,8 @@ export function createTraceRecorder(
       if (activeStep) progress(activeStep, "failed");
     },
     async record(event) {
-      const inputText = event.inputJson ? JSON.stringify(event.inputJson) : "";
-      const outputText = event.outputJson ? JSON.stringify(event.outputJson) : "";
-      const tokenInput = estimateTokens(inputText);
-      const tokenOutput = estimateTokens(outputText);
+      const tokenInput = event.usage?.input ?? 0;
+      const tokenOutput = event.usage?.output ?? 0;
 
       const trace = await repository.saveTraceEvent(sessionId, {
         conversationId,

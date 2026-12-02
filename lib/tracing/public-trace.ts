@@ -23,9 +23,6 @@ export function publicTracePayload(event: TracePayload) {
 
   switch (event.toolName ?? event.stepName) {
     case "parse_request":
-      visibleInput = typeof input?.message === "string"
-        ? { message: input.message.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, "[email]") }
-        : undefined;
       visibleOutput = {
         hasCustomerEmail: Boolean(output?.hasCustomerEmail || output?.customerEmail),
         orderId: output?.orderId,
@@ -34,8 +31,9 @@ export function publicTracePayload(event: TracePayload) {
       };
       break;
     case "agent_decide_tools": {
+      visibleInput = visibleFields(input, ["purpose", "hasPurchaseEmail", "hasOrderId", "priorToolCount", "priorMessageCount"]);
       const calls = Array.isArray(output?.toolCalls) ? output.toolCalls : [];
-      visibleOutput = { toolCalls: calls.flatMap((call) =>
+      visibleOutput = { ...visibleFields(output, ["tokenSource", "providerAttempts", "fallbackReason"]), toolCalls: calls.flatMap((call) =>
         typeof call?.name === "string" && Object.hasOwn(progressLabels, call.name) ? [{ name: call.name }] : []) };
       break;
     }
@@ -49,7 +47,7 @@ export function publicTracePayload(event: TracePayload) {
       break;
     case "readRefundPolicy":
       visibleOutput = {
-        ...visibleFields(output, ["outcome", "reason"]),
+        ...visibleFields(output, ["outcome", "reason", "retrieval", "similarity"]),
         passages: Array.isArray(output?.passages)
           ? output.passages.map((passage) => visibleFields(passage, ["source", "text", "ruleId"])) : [],
       };
