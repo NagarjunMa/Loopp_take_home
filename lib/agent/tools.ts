@@ -49,13 +49,13 @@ const pressurePatterns = [
 ];
 
 const emailPattern = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
-const correctionPhrase = "(?:i meant|we meant|make that|correction)";
+const correctionPhrase = "(?:i meant|we meant|make that|correction|(?:change|correct|switch|update) (?:the |my |that )?order)";
 const correction = new RegExp(`\\b${correctionPhrase}\\b`, "i");
 const digitWords = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"];
 const spokenDigit = `(?:\\d|\\b(?:${digitWords.join("|")}|oh)\\b)`;
 const orderPrefix = "o[ .-]*r[ .-]*d";
 const spokenOrderNumber = new RegExp(
-  `\\b(?:order(?:\\s+(?:number|id))?[\\s:#]+(?:is\\s+)?(?:ORD[-\\s]*)?|${orderPrefix}[ .:#-]*)(${spokenDigit}(?:[ .-]*${spokenDigit}){3})(?!\\w|[ .-]*${spokenDigit})`,
+  `\\b(?:(order)(?:\\s+(?:number|id))?[\\s:#]+(?:(?:is|to)\\s+)?(?:ORD[-\\s]*)?|${orderPrefix}[ .:#-]*)(${spokenDigit}(?:[ .-]*${spokenDigit}){3})(?!\\w|[ .-]*${spokenDigit})`,
   "gi",
 );
 const unreadableOrderReference = new RegExp(
@@ -64,9 +64,9 @@ const unreadableOrderReference = new RegExp(
 );
 
 function normalizeOrderReferences(message: string) {
-  return message.replace(spokenOrderNumber, (_, number: string) => {
+  return message.replace(spokenOrderNumber, (_, orderLabel: string | undefined, number: string) => {
     const digits = number.match(new RegExp(spokenDigit, "gi")) ?? [];
-    return `ORD-${digits.map((digit) => {
+    return `${orderLabel ? "order " : ""}ORD-${digits.map((digit) => {
       if (/^\d$/.test(digit)) return digit;
       return digit.toLowerCase() === "oh" ? 0 : digitWords.indexOf(digit.toLowerCase());
     }).join("")}`;
@@ -89,11 +89,11 @@ function refundTarget(message: string) {
   const normalized = normalizeOrderReferences(message.replace(new RegExp(emailPattern, "gi"), ""));
   const clauses = refundClauses(normalized);
   const corrected = clauses.findLast((clause) =>
-    correction.test(clause) && (orderIds(clause).length > 0 || unreadableOrderReference.test(clause)),
+    correction.test(clause) && (orderIds(clause).length > 0 || unreadableOrderReference.test(clause) || /\border\b/i.test(clause)),
   );
   const requested = clauses.filter(requestsRefund).flatMap(orderIds);
   const ids = [...new Set(corrected ? orderIds(corrected) : requested.length ? requested : orderIds(normalized))];
-  const unreadable = unreadableOrderReference.test(corrected ?? normalized);
+  const unreadable = unreadableOrderReference.test(corrected ?? normalized) || (Boolean(corrected) && ids.length === 0);
   return { orderId: !unreadable && ids.length === 1 ? ids[0] : undefined, ambiguous: ids.length > 1, unreadable };
 }
 
@@ -145,7 +145,9 @@ function requestsChargeRefund(message: string) {
 function routesToPolicy(message: string) {
   if (requestsChargeRefund(message)) return true;
   if (!isPolicyQuestion(message)) return false;
-  return !(correction.test(message) && refundTarget(message).unreadable);
+  if (!correction.test(message)) return true;
+  const { orderId, ambiguous, unreadable } = refundTarget(message);
+  return !orderId && !ambiguous && !unreadable;
 }
 
 function detectRiskSignals(message: string): RiskSignals {
@@ -228,7 +230,13 @@ export function createAgentTools(recorder: TraceRecorder) {
       const priorFacts = extractConversationFacts(pendingMessages);
       priorFacts.customerEmail ??= previousRequests.map(({ content }) => extractEmail(content)).findLast(Boolean);
       const parsed = parseRefundRequest(state.userMessage, priorFacts, priorRequest);
-      const refundRequested = parsed.intent === "refund_request" || Boolean(priorRequest);
+      const correctedOrder = currentOrderId && correction.test(state.userMessage)
+        || pendingMessages.some(({ content }) => correction.test(content) && refundTarget(content).orderId === orderId);
+      const lastIntent = canResume && correctedOrder && orderId
+        ? openRequests.findLast(({ content }) => requestsRefund(content) || declinesRefund(content))
+        : undefined;
+      const refundRequested = parsed.intent === "refund_request" || Boolean(priorRequest)
+        || Boolean(lastIntent && requestsRefund(lastIntent.content));
       const clarification = unreadable
         ? "I couldn’t read the order number. Please provide one order ID."
         : ambiguous
