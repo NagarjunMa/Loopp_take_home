@@ -41,8 +41,10 @@ function micError(error: string) {
 }
 
 function normalizeTranscript(text: string) {
-  return text.replace(/\bo[ .-]*r[ .-]*d[ .-]*(\d(?:[ .-]*\d){3})(?![ .-]*\d)\b/gi,
-    (_, digits: string) => `ORD-${digits.replace(/\D/g, "")}`);
+  return text.replace(
+    /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|\bo[ .-]*r[ .-]*d[ .-]*(\d(?:[ .-]*\d){3})(?![ .-]*\d)\b/gi,
+    (match, digits?: string) => digits ? `ORD-${digits.replace(/\D/g, "")}` : match,
+  );
 }
 
 export function createBrowserVoice(onState: (state: VoiceState) => void) {
@@ -60,7 +62,14 @@ export function createBrowserVoice(onState: (state: VoiceState) => void) {
   function release(active: Capture) {
     if (capture !== active) return;
     capture = undefined;
-    active.recognition?.abort();
+    if (active.recognition) {
+      active.recognition.onresult = active.recognition.onerror = active.recognition.onend = null;
+      try {
+        active.recognition.abort();
+      } catch {
+        // Still release the microphone if the browser has ended recognition.
+      }
+    }
     active.stream?.getTracks().forEach((track) => track.stop());
     if (active.context && active.context.state !== "closed") void active.context.close().catch(() => undefined);
   }
