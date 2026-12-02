@@ -1,35 +1,14 @@
-# Loopp Demo Narration - Short Version
+# Loopp walkthrough
 
-Hi, this is my demo of the Loopp AI Refund Agent.
+Record the working deployment with your webcam visible. Aim for roughly seven minutes.
 
-This is a policy-grounded support agent for ecommerce refund requests. On the left is the live customer chat. On the right is the admin trace, where I can inspect tool inputs and outputs, retries, latency, estimated token cost, and matched policy rules.
+| Time | Screen action | What to explain |
+| --- | --- | --- |
+| 0:00–0:45 | Open the home page. Show chat, voice controls, demo scenarios, and Admin Trace. | Loopp is a refund support agent. It keeps conversation context, checks order ownership, and uses written policy before issuing a decision. |
+| 0:45–2:00 | In desktop Chrome, turn on the mic and say “What is the refund window for Gold members?” Show the waveform and partial transcript. Stop the spoken reply while it is playing. Open the policy step in Admin Trace. | The voice transcript follows the same chat route as text. The reply comes from the cited policy section. Admin Trace shows the source and pgvector similarity score. |
+| 2:00–3:30 | Start a fresh conversation. Send “Please refund my order. My purchase email is maya.chen@example.com.” After the agent asks for the order ID, say “Order ORD-1001” using the mic. | The second turn keeps the email from the first. The agent verifies ownership, checks item eligibility, confirms the support tier and mock contract, and returns a simulated ticket. |
+| 3:30–4:30 | Ask “Do Gold members get reimbursed for international return shipping?” Show the escalation and empty policy match. | This topic is outside the policy corpus. Loopp sends it to human review. |
+| 4:30–5:45 | Run **Tool retry demo**. Expand Admin Trace and walk through the failed ownership attempt, retry, and escalation. Collapse and reopen the panel. | The ownership failure in this scenario is simulated. Point out latency, retry count, and the matched rule. Explain how the model deadline and one retry on HTTP 429 fall back to deterministic tool selection. |
+| 5:45–7:00 | Show the graph, policy Markdown, and pgvector migration in GitHub. | Explain the boundary between retrieving general policy answers and applying verified refund rules. Mention the deterministic vectors, limited paraphrase coverage, and the shared chat state. |
 
-I will keep this focused on four scenarios: a successful refund, an escalation, a multi-item return, and one retry case that shows how I would debug the agent from logs.
-
-First, I will run Eligible refund.
-
-This is the happy path. The customer provides a valid email and order ID. The agent parses the message, reads the refund policy, verifies order ownership, evaluates the request, drafts the response, verifies the response, and persists the result. The final decision is approved, and the trace shows the full agent loop end to end.
-
-Next, I will run Over $500 escalation.
-
-This request has valid customer and order information, but the refund amount is above the automatic approval threshold. Instead of approving it, the agent escalates to human review. In the trace, I can see the policy evaluation step, the matched high-value refund rule, the latency for each step, and the estimated token cost for the run.
-
-Now I will run Mixed cart partial refund.
-
-This order contains multiple products: one item is eligible, and one item is final sale. The agent does not treat the whole cart as all or nothing. It approves the refundable item and denies the excluded item. This shows the policy engine can make item-level decisions using verified order data.
-
-Now I will run Tool retry demo.
-
-This is the debugging scenario. The customer provides valid information: lucas.missing@example.com and order ORD-1012. The trace shows the agent parsing the request and selecting the tools needed to investigate it.
-
-Here, verifyOrderOwnership fails once with a simulated transient verification timeout. In the admin trace, I can inspect the failed tool call, the input JSON, the error message, latency, and retry count. The same tool is then retried with the same input and succeeds with retry one.
-
-That tells me this was not missing user information. It was a transient tool failure. In production, I would start debugging the verification service or CRM lookup path, then correlate this trace with backend logs using request IDs and timestamps.
-
-After the retry succeeds, the policy evaluation returns escalated with rule R009, because this is a delivered order with a missing package claim. The response is drafted, verified against the policy result, and persisted.
-
-The biggest takeaway from this project is that agent reliability is not just about the final answer. It is about the system around the answer: tool boundaries, verified facts, policy evaluation, response verification, and an inspectable trace.
-
-Before production, I would add PII redaction in traces, structured error categories, correlation IDs across the app and backend services, alerting for repeated tool failures, persistent trace search, and OpenTelemetry or LangSmith-style observability.
-
-That is the core application demo: a successful agent loop, policy-based escalation, item-level refund handling, and a retry trace that shows how the application can be debugged instead of treated like a black box.
+Record from a deployment that shows a pgvector score for the Gold question. Verify that the Loom sharing setting lets the reviewer open it, and include the GitHub, Vercel, and Loom links in the submission reply.

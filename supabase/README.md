@@ -8,6 +8,7 @@ The application database can be recreated from this repository even if the origi
 | --- | --- |
 | `migrations/0001_initial_schema.sql` | Seven tables, primary/foreign keys, check constraints, defaults, indexes, and row level security |
 | `migrations/20261201215804_scoped_conversation_turns.sql` | Visitor ownership and an atomic, retry-safe turn write |
+| `migrations/20261202052811_policy_vector_search.sql` | Versioned policy vectors and a service-only cosine search function |
 | `seed.sql` | 15 synthetic customers, 15 orders, and 16 order items for the demo scenarios |
 | `verify.sql` | Checks the schema, RLS, seeded examples, and writes/reads a sample conversation, message, decision, and trace inside a rolled-back transaction |
 | `../lib/db/repositories.ts` | Application database queries and mappings, plus the in-memory implementation |
@@ -55,10 +56,10 @@ For Supabase's broader project backup procedure, see the [official backup and re
 ## Recreate the Demo in a New Supabase Project
 
 1. Create a new Supabase project.
-2. In its SQL Editor, apply both migrations in filename order, then run `seed.sql`.
+2. In its SQL Editor, apply the migrations in filename order, then run `seed.sql`.
 3. Run `verify.sql`. Successful output includes `Database verification passed`; its sample writes, including a failed turn and a replay, are rolled back.
 4. Copy `.env.example` to `.env.local` if the local file does not exist. Set the **new** project's URL and server service-role key. Set `OPENAI_API_KEY` and `OPENAI_MODEL` for LLM-driven tool selection.
-5. Run `npm ci`, then `npm run dev`. Update the same environment variables in Vercel if redeploying.
+5. Run `npm ci`, `npm run db:index-policy`, and then `npm run dev`. Update the same environment variables in Vercel if redeploying.
 
 Alternatively, after configuring the PostgreSQL connection variables above, run these commands from the app directory against the **new, empty** project:
 
@@ -69,7 +70,7 @@ PGSSLMODE=require npm run db:verify
 
 `db:setup` applies the saved schema and seed in one transaction and stops on SQL errors. Use the setup command for a fresh demo database; the seed upserts its synthetic IDs and can overwrite corresponding records in an existing database.
 
-After deploying with the new database settings, run `npm run smoke:chat -- https://your-app.vercel.app`. It sends two synthetic turns over HTTP and checks that the second uses the order from the first. It leaves the synthetic test conversation in storage.
+Configure the app environment for the new project and run `npm run db:index-policy` before deploying. After deployment, run `npm run smoke:chat -- https://your-app.vercel.app`. It sends two synthetic turns over HTTP and checks that the second uses the order from the first. It leaves the synthetic test conversation in storage.
 
 ## Restore Existing History from an Archive
 
@@ -80,7 +81,8 @@ PGSSLMODE=require psql -X \
   --set=ON_ERROR_STOP=1 \
   --single-transaction \
   --file=supabase/migrations/0001_initial_schema.sql \
-  --file=supabase/migrations/20261201215804_scoped_conversation_turns.sql
+  --file=supabase/migrations/20261201215804_scoped_conversation_turns.sql \
+  --file=supabase/migrations/20261202052811_policy_vector_search.sql
 
 PGSSLMODE=require pg_restore \
   --data-only \
@@ -94,7 +96,7 @@ PGSSLMODE=require pg_restore \
 PGSSLMODE=require npm run db:verify
 ```
 
-Use the new project's PostgreSQL connection variables. Do not restore over a populated database. This avoids recreating the `public` schema that already exists in a new project. If there were hosted-only schema changes, review `archived-schema.sql` and save/apply the missing changes as migrations before restoring rows. Update the app's URL and keys afterward.
+Use the new project's PostgreSQL connection variables. Do not restore over a populated database. This avoids recreating the `public` schema that already exists in a new project. If there were hosted-only schema changes, review `archived-schema.sql` and save/apply the missing changes as migrations before restoring rows. Configure the app's URL and server key for the restored project, then run `npm run db:index-policy` from the revision you will deploy. The indexing command also covers archives created before the policy table existed.
 
 Conversations created before visitor ownership was added remain available in the database for operators. Visitors start new conversations after upgrading. Apply the ownership migration before deploying the new app.
 

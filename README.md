@@ -7,7 +7,7 @@ The LangGraph agent dynamically chooses tools to investigate a refund request. I
 ## Stack
 
 - Next.js App Router
-- Supabase Postgres
+- Supabase Postgres with pgvector
 - LangGraph.js
 - OpenAI via `@langchain/openai`
 - Tailwind CSS
@@ -27,9 +27,10 @@ Local development can use the synthetic in-memory CRM when both Supabase setting
 ## Supabase Setup
 
 1. Create a Supabase project.
-2. Apply both SQL migrations in `supabase/migrations/` in filename order.
+2. Apply the SQL migrations in `supabase/migrations/` in filename order.
 3. Run `supabase/seed.sql`.
 4. Add env vars from `.env.example`.
+5. Run `npm run db:index-policy` with Node 22.18 or newer to index the policy passages.
 
 Use `SUPABASE_SERVICE_ROLE_KEY` only on the server or in Vercel environment variables. Never expose it in browser code.
 
@@ -48,7 +49,7 @@ OPENAI_API_KEY
 OPENAI_MODEL
 ```
 
-Then deploy the Next.js app. Agent API routes use the Node.js runtime. Run `npm run smoke:chat -- https://your-app.vercel.app` against the deployment to verify database access and continuity.
+Apply the pgvector migration and index the policy before deploying the Next.js app. Agent API routes use the Node.js runtime. Run `npm run smoke:chat -- https://your-app.vercel.app` against the deployment to verify database access and continuity.
 
 ### Chat API
 
@@ -66,7 +67,7 @@ Get `/api/demo/scenarios` to establish the visitor session cookie. Keep that coo
 
 ## Admin Trace
 
-Each agent run produces an inspectable request trace with redacted input, safe tool outputs, matched policy rules, latency, estimated token cost, and retries. Chat returns the committed attempt’s trace. The session-scoped conversation details endpoint serves the full trace history separately. The tool retry demo records a simulated `verifyOrderOwnership` timeout followed by a successful retry.
+The collapsible Admin Trace shows an allowlisted prompt summary, safe tool outputs, matched policy rules, latency, and retries. Model steps show provider token counts when available and identify estimates. Costs are estimates. Chat returns the committed attempt’s trace. The session-scoped conversation details endpoint serves the full trace history separately. The tool retry demo records a simulated `verifyOrderOwnership` timeout followed by a successful retry.
 
 ## Agent Architecture
 
@@ -83,13 +84,13 @@ render response from the verified decision or retrieved passage
 persist turn
 ```
 
-`agent_decide_tools` uses the LLM to choose dynamic tool calls such as `verifyOrderOwnership` and `evaluateRefundPolicy`. Order details are only available after ownership is verified. The evaluator's rule IDs select policy passages for the trace.
+`agent_decide_tools` uses the LLM to choose dynamic tool calls such as `verifyOrderOwnership` and `evaluateRefundPolicy`. Each planning step has a shared six-second deadline with up to one retry on HTTP 429. If planning fails, the graph uses its bounded deterministic tool plan and records the reason. Order details are only available after ownership is verified. The evaluator's rule IDs select policy passages for the trace.
 
 ### Policy retrieval
 
-`readRefundPolicy` loads [the versioned Markdown policy](lib/policy/refund-policy.md) using one chunk per rule or tier section. Order-specific turns retrieve passages by the evaluator's rule IDs. General questions go straight to retrieval without an order lookup. A supported question such as “What is the refund window for Gold members?” returns the matching passage. A question about international return shipping falls below the match threshold and records an escalation for human review. The trace records the passage, its document anchor, and the reason for answering or escalating.
+`readRefundPolicy` uses one chunk per rule or tier section in [the versioned Markdown policy](lib/policy/refund-policy.md). An indexing command writes 512-dimensional hashed term vectors to Supabase. For a supported policy question, a service-only pgvector function ranks the active corpus by cosine similarity. The app checks the expected topic and minimum similarity before returning the original cited passage. Unsupported questions, such as international return shipping, go to human review. The trace shows the source anchor and vector score for retrieved answers.
 
-The corpus is small enough to ship with the app and use explicit lexical matches. This keeps retrieval available without a vector service or embedding API. The trade-off is limited paraphrase coverage. All tiers share the same refund rules, and the tier sections explain how those rules apply.
+These vectors use lexical features and a small synonym list, so paraphrase coverage is limited. Indexing and retrieval run without an embedding API or external model. Reindex after changing the Markdown. Each application revision queries its matching corpus, so new policy passages can be indexed before deploying. Local development without Supabase uses the bundled topic matching. Order-specific turns cite the evaluator's rule IDs directly.
 
 ### Verified support tickets
 
@@ -125,7 +126,6 @@ npm run build
 
 - Real commerce/CRM integrations
 - Supabase Auth and admin RBAC
-- PII redaction in traces
 - Human review queue
 - Eval suite against historical tickets
 - OpenTelemetry/LangSmith tracing

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { END, START, StateGraph } from "@langchain/langgraph";
 import { ChatOpenAI } from "@langchain/openai";
 import { AgentStateAnnotation, type AgentState, type AgentToolCall } from "@/lib/agent/state";
@@ -9,8 +10,15 @@ import {
 } from "@/lib/agent/tools";
 import type { Repository } from "@/lib/db/types";
 import { prepareVerifiedSupportTicket } from "@/lib/agent/support";
-import { measureLatency } from "@/lib/tracing/latency";
+import { estimateTokens } from "@/lib/tracing/token-cost";
 import type { TraceRecorder } from "@/lib/tracing/trace-recorder";
+
+const plannerTimeoutMs = 6_000;
+const plannerSystemPrompt = "You are a tool-calling refund agent. Select the next required tools; do not write a customer-facing answer.";
+
+function providerStatus(error: unknown) {
+  return error instanceof Error && "status" in error ? error.status : undefined;
+}
 
 function toolResultSummary(state: AgentState) {
   return state.toolResults.map((result) => ({
@@ -91,43 +99,68 @@ export function buildRefundGraph(repository: Repository, recorder: TraceRecorder
     .addNode("parse_request", tools.parseRequest)
     .addNode("agent_decide_tools", async (state) => {
       recorder.progress("agent_decide_tools", "started");
-      const { value, error, latencyMs } = await measureLatency(async () => {
-        if (!process.env.OPENAI_API_KEY || state.scenarioId === "tool-retry") {
-          return deterministicToolPlan(state);
+      const start = performance.now();
+      let pendingToolCalls: AgentToolCall[] = [];
+      let providerAttempts = 0;
+      let fallbackReason: string | undefined;
+      let usage: { input: number; output: number; source: "provider" | "estimated" } | undefined;
+
+      if (process.env.OPENAI_API_KEY && state.scenarioId !== "tool-retry") {
+        const signal = AbortSignal.timeout(plannerTimeoutMs);
+        const prompt = buildAgentControllerPrompt(state);
+        try {
+          const model = new ChatOpenAI({
+            model: process.env.OPENAI_MODEL ?? "gpt-4.1-mini",
+            temperature: 0,
+            maxRetries: 0,
+            timeout: plannerTimeoutMs,
+          }).bindTools(createDynamicRefundToolDefinitions(), {
+            parallel_tool_calls: true,
+          });
+          const invoke = () => {
+            providerAttempts += 1;
+            return model.invoke([["system", plannerSystemPrompt], ["user", prompt]], { signal });
+          };
+          let result;
+          try {
+            result = await invoke();
+          } catch (error) {
+            if (providerStatus(error) !== 429 || signal.aborted) throw error;
+            await delay(250, undefined, { signal });
+            result = await invoke();
+          }
+
+          const counts = result.usage_metadata;
+          usage = counts && Number.isFinite(counts.input_tokens) && Number.isFinite(counts.output_tokens)
+            ? { input: counts.input_tokens, output: counts.output_tokens, source: "provider" }
+            : { input: estimateTokens(plannerSystemPrompt + prompt), output: estimateTokens(JSON.stringify(result.tool_calls ?? [])), source: "estimated" };
+          pendingToolCalls = normalizeModelToolCalls(result);
+          if (!pendingToolCalls.length) fallbackReason = "The provider returned no tool calls.";
+        } catch (error) {
+          fallbackReason = signal.aborted ? "The model deadline expired."
+            : providerStatus(error) === 429 ? "The model provider rate-limited both attempts."
+              : "The model provider could not complete the request.";
         }
-
-        const model = new ChatOpenAI({
-          model: process.env.OPENAI_MODEL ?? "gpt-4.1-mini",
-          temperature: 0,
-        }).bindTools(createDynamicRefundToolDefinitions(), {
-          parallel_tool_calls: true,
-        });
-
-        const result = await model.invoke([
-          ["system", "You are a tool-calling refund agent. Select the next required tools; do not write a customer-facing answer."],
-          ["user", buildAgentControllerPrompt(state)],
-        ]);
-
-        return normalizeModelToolCalls(result);
-      });
-
-      let pendingToolCalls = value ?? [];
-      if (error || pendingToolCalls.length === 0) {
-        pendingToolCalls = missingRequiredToolFallback(state);
+      } else {
+        pendingToolCalls = deterministicToolPlan(state);
       }
 
+      if (!pendingToolCalls.length) pendingToolCalls = missingRequiredToolFallback(state);
       await recorder.record({
         stepName: "agent_decide_tools",
-        eventType: error ? "error" : "llm",
+        eventType: fallbackReason ? "error" : providerAttempts ? "llm" : "tool",
         inputJson: {
-          userMessage: state.userMessage,
-          parsed: state.parsed,
-          previousToolResults: toolResultSummary(state),
+          purpose: "Select refund investigation tools from the current request and conversation.",
+          hasPurchaseEmail: Boolean(state.parsed?.customerEmail),
+          hasOrderId: Boolean(state.parsed?.orderId),
+          priorToolCount: state.toolResults.length,
+          priorMessageCount: state.conversationMessages.length,
         },
-        outputJson: { toolCalls: pendingToolCalls },
-        latencyMs,
-        retryCount: state.agentStepCount,
-        error: error?.message,
+        outputJson: { toolCalls: pendingToolCalls, fallbackReason, providerAttempts, tokenSource: usage?.source },
+        latencyMs: Math.round(performance.now() - start),
+        retryCount: Math.max(0, providerAttempts - 1),
+        usage,
+        error: fallbackReason,
       });
 
       return {

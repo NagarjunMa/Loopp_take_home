@@ -282,7 +282,7 @@ export function createAgentTools(recorder: TraceRecorder) {
     async readPolicy(state: AgentState) {
       recorder.progress("readRefundPolicy", "started");
       const start = performance.now();
-      const answer = state.decision ? undefined : retrievePolicyAnswer(state.userMessage);
+      const answer = state.decision ? undefined : await retrievePolicyAnswer(state.userMessage);
       const passages = state.decision ? retrieveRefundRules(state.decision.ruleIds) : answer ? [answer] : [];
       const outcome = state.decision ? "grounded" : answer ? "answered" : "escalated";
       const reason = state.decision
@@ -290,7 +290,10 @@ export function createAgentTools(recorder: TraceRecorder) {
         : answer
           ? "The question matched a documented refund topic."
           : "No policy passage matched the question with sufficient confidence.";
-      const output = { passages, outcome, reason };
+      const output = {
+        passages, outcome, reason,
+        ...(answer && "similarity" in answer ? { retrieval: "pgvector", similarity: answer.similarity } : {}),
+      };
       await recorder.record({
         stepName: "read_policy",
         eventType: "policy",

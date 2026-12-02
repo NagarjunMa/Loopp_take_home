@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 
 APP_URL ?= http://localhost:3000
-SUPABASE_MIGRATION := supabase/migrations/0001_initial_schema.sql
+SUPABASE_MIGRATIONS := $(sort $(wildcard supabase/migrations/*.sql))
 SUPABASE_SEED := supabase/seed.sql
 
 .PHONY: help install dev build start lint test typecheck verify clean env-check db-files scenarios reset demo-api audit
@@ -77,8 +77,8 @@ env-check:
 
 db-files:
 	@echo "Run these files in Supabase SQL Editor, in order:"
-	@echo "  1. $(SUPABASE_MIGRATION)"
-	@echo "  2. $(SUPABASE_SEED)"
+	@printf "  %s\n" $(SUPABASE_MIGRATIONS) $(SUPABASE_SEED)
+	@echo "Then configure the server environment and run npm run db:index-policy."
 
 scenarios:
 	curl -s "$(APP_URL)/api/demo/scenarios" | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>console.log(JSON.stringify(JSON.parse(s), null, 2)))'
