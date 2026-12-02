@@ -158,7 +158,8 @@ describe("verified refund support workflow", () => {
 
     expect(first.ticketId).toMatch(/^SUP-/);
     expect(followup.ticketId).toBeUndefined();
-    expect(followup.trace.filter((event) => event.toolName === "prepareSupportTicket")).toHaveLength(1);
+    expect(first.trace.some((event) => event.toolName === "prepareSupportTicket")).toBe(true);
+    expect(followup.trace.some((event) => event.toolName === "prepareSupportTicket")).toBe(false);
   });
 
   it("publishes a ticket only after the turn commit succeeds", async () => {

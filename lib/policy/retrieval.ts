@@ -32,6 +32,14 @@ export function retrievePolicyAnswer(question: string) {
   if (tier) return retrieveTierGuidance(tier);
   const member = query.match(/^how long (?:do|does) (?:a )?(standard|gold|vip) members? have to (?:return (?:an item|items)|request a refund)$/)?.[1];
   if (member) return retrieveTierGuidance(member);
-  if (/^(?:what is|what's) the (?:refund|return) window$/.test(query)) return passages.get("R001");
-  return undefined;
+  const rule = policyQuestions.find(([, pattern]) => pattern.test(query))?.[0];
+  return rule ? passages.get(rule) : undefined;
 }
+
+const policyQuestions: [RefundRuleId, RegExp][] = [
+  ["R001", /^(?:what is|what's) the (?:refund|return) window$/],
+  ["R002", /^(?:(?:can i|can you) (?:return|refund|get a refund for) (?:a |an )?final[ -]sale items?|are final[ -]sale items refundable)$/],
+  ["R003", /^(?:(?:can i|can you) (?:return|refund|get a refund for) (?:a |an )?(?:delivered )?(?:digital (?:products?|goods?|items?|downloads?)|gift cards?)|are (?:delivered )?(?:digital (?:products|goods|items|downloads)|gift cards) refundable)$/],
+  ["R005", /^(?:are refunds (?:over|above|more than) \$500 (?:reviewed by a human|escalated)|what happens to refunds (?:over|above|more than) \$500)$/],
+  ["R006", /^(?:can i|can you) (?:get a refund for|refund) (?:an? )?(?:already refunded order|order that (?:was|has been) refunded)$/],
+];

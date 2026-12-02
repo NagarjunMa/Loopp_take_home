@@ -1,6 +1,7 @@
 import type { Repository, TraceEvent, TraceEventType } from "@/lib/db/types";
 import { progressLabels, type ChatProgress } from "@/lib/chat-stream";
 import { estimateCostUsd, estimateTokens } from "@/lib/tracing/token-cost";
+import { publicTracePayload } from "@/lib/tracing/public-trace";
 
 export type TraceRecorder = {
   progress(step: ChatProgress["step"], phase: ChatProgress["phase"]): void;
@@ -16,7 +17,7 @@ export type TraceRecorder = {
     error?: string;
     ruleIds?: string[];
   }): Promise<TraceEvent>;
-  list(): Promise<TraceEvent[]>;
+  list(committedAt: string): Promise<TraceEvent[]>;
 };
 
 export function createTraceRecorder(
@@ -50,14 +51,12 @@ export function createTraceRecorder(
         stepName: event.stepName,
         eventType: event.eventType,
         toolName: event.toolName,
-        inputJson: event.inputJson,
-        outputJson: event.outputJson,
+        ...publicTracePayload(event),
         latencyMs: event.latencyMs ?? 0,
         tokenInput,
         tokenOutput,
         estimatedCostUsd: estimateCostUsd(tokenInput, tokenOutput),
         retryCount: event.retryCount ?? 0,
-        error: event.error,
         ruleIds: event.ruleIds ?? [],
       });
       const step = event.toolName ?? event.stepName;
@@ -69,8 +68,8 @@ export function createTraceRecorder(
       }
       return trace;
     },
-    list() {
-      return repository.listTraceEvents(sessionId, conversationId);
+    list(committedAt) {
+      return repository.listTraceEvents(sessionId, conversationId, committedAt);
     },
   };
 }

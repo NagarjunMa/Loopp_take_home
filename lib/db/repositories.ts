@@ -1,4 +1,4 @@
-import { customers, demoScenarios, orderItems, orders } from "@/lib/fixtures/scenarios";
+import { customers, orderItems, orders } from "@/lib/fixtures/scenarios";
 import { hasSupabaseServerConfig, createSupabaseServerClient } from "@/lib/db/supabase-server";
 import { ConversationError } from "@/lib/db/conversation-error";
 import type {
@@ -156,17 +156,8 @@ function mapDecision(row: {
 
 function inMemoryRepository(): Repository {
   return {
-    async findScenario(scenarioId) {
-      return demoScenarios.find((scenario) => scenario.id === scenarioId) ?? null;
-    },
-    async listCustomers() {
-      return customers;
-    },
     async findCustomerByEmail(email) {
       return customers.find((customer) => customer.email.toLowerCase() === email.toLowerCase()) ?? null;
-    },
-    async findCustomerById(customerId) {
-      return customers.find((customer) => customer.id === customerId) ?? null;
     },
     async findOrderBundle(orderId) {
       const order = orders.find((candidate) => candidate.id.toLowerCase() === orderId.toLowerCase());
@@ -261,9 +252,12 @@ function inMemoryRepository(): Repository {
       memory.traces.push(saved);
       return saved;
     },
-    async listTraceEvents(sessionId, conversationId) {
+    async listTraceEvents(sessionId, conversationId, committedAt) {
       if (!await this.getConversation(sessionId, conversationId)) return [];
-      return memory.traces.filter((event) => event.conversationId === conversationId);
+      const events = memory.traces.filter((event) => event.conversationId === conversationId);
+      if (!committedAt) return events;
+      const committed = events.find((event) => event.stepName === "persist_turn" && event.eventType === "graph" && event.createdAt === committedAt);
+      return committed?.attemptId ? events.filter((event) => event.attemptId === committed.attemptId) : [];
     },
     async resetDemo(sessionId) {
       memory.sessions.delete(sessionId);
@@ -282,30 +276,8 @@ function supabaseRepository(): Repository {
   const supabase = createSupabaseServerClient();
 
   return {
-    async findScenario(scenarioId) {
-      return demoScenarios.find((scenario) => scenario.id === scenarioId) ?? null;
-    },
-    async listCustomers() {
-      const { data, error } = await supabase.from("customers").select("*").order("id");
-      if (error) throw error;
-      return data.map((row) => ({
-        id: row.id,
-        email: row.email,
-        name: row.name,
-        tier: row.tier,
-        riskFlags: row.risk_flags ?? [],
-        createdAt: row.created_at,
-      }));
-    },
     async findCustomerByEmail(email) {
-      const { data, error } = await supabase.from("customers").select("*").ilike("email", email).maybeSingle();
-      if (error) throw error;
-      return data
-        ? { id: data.id, email: data.email, name: data.name, tier: data.tier, riskFlags: data.risk_flags ?? [], createdAt: data.created_at }
-        : null;
-    },
-    async findCustomerById(customerId) {
-      const { data, error } = await supabase.from("customers").select("*").eq("id", customerId).maybeSingle();
+      const { data, error } = await supabase.from("customers").select("*").ilike("email", email.replace(/[\\%_]/g, "\\$&")).maybeSingle();
       if (error) throw error;
       return data
         ? { id: data.id, email: data.email, name: data.name, tier: data.tier, riskFlags: data.risk_flags ?? [], createdAt: data.created_at }
@@ -461,10 +433,21 @@ function supabaseRepository(): Repository {
       if (error) throw error;
       return mapTraceFromDb(data as Record<string, unknown>);
     },
-    async listTraceEvents(sessionId, conversationId) {
-      const { data, error } = await supabase.from("trace_events").select("*,conversations!inner(visitor_sessions!inner())")
+    async listTraceEvents(sessionId, conversationId, committedAt) {
+      const scopedQuery = <Columns extends "*" | "attempt_id">(columns: Columns) => supabase.from("trace_events")
+        .select(`${columns},conversations!inner(visitor_sessions!inner())` as const)
         .eq("conversations.session_id", sessionId).eq("conversation_id", conversationId)
-        .gt("conversations.visitor_sessions.expires_at", now()).order("created_at");
+        .gt("conversations.visitor_sessions.expires_at", now());
+      const query = scopedQuery("*");
+      if (committedAt) {
+        // The atomic turn commit writes the successful trace event and decision with the same timestamp.
+        const { data, error } = await scopedQuery("attempt_id")
+          .eq("step_name", "persist_turn").eq("event_type", "graph").eq("created_at", committedAt).maybeSingle();
+        if (error) throw error;
+        if (!data?.attempt_id) return [];
+        query.eq("attempt_id", data.attempt_id);
+      }
+      const { data, error } = await query.order("created_at");
       if (error) throw error;
       return (data ?? []).map(mapTraceFromDb);
     },

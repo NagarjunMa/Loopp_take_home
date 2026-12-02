@@ -107,7 +107,10 @@ export function AppShell() {
         ...current,
         { id: `assistant_${turn.turnId}`, role: "assistant", content: data.assistantMessage },
       ]);
-      setTrace(data.trace ?? []);
+      setTrace((current) => {
+        const known = new Set(current.map(({ id }) => id));
+        return [...current, ...data.trace.filter(({ id }) => !known.has(id))];
+      });
       setDecision(data.decision);
       setUsingDemoMemoryStore(Boolean(data.usingDemoMemoryStore));
       setPendingTurn(undefined);
