@@ -23,7 +23,7 @@ export function AppShell() {
   const [loading, setLoading] = useState(false);
   const [sessionReady, setSessionReady] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string>();
-  const [pendingTurn, setPendingTurn] = useState<{ turnId: string; message: string }>();
+  const [pendingTurn, setPendingTurn] = useState<{ turnId: string; message: string; fromVoice: boolean }>();
   const [usingDemoMemoryStore, setUsingDemoMemoryStore] = useState(false);
   const [voiceState, setVoiceState] = useState(idleVoice);
   const [voice] = useState(() => createBrowserVoice(setVoiceState));
@@ -95,15 +95,15 @@ export function AppShell() {
     const content = message.trim();
     if (!content || busy.current || !sessionReady) return;
     busy.current = true;
-    if (!fromVoice) voice.stop();
+    voice.stop();
     const speakReply = fromVoice ? voice.prepareReply() : undefined;
 
     const turn = pendingTurn?.message === content
-      ? pendingTurn
-      : { turnId: crypto.randomUUID(), message: content };
+      ? { ...pendingTurn, fromVoice }
+      : { turnId: crypto.randomUUID(), message: content, fromVoice };
     setPendingTurn(turn);
     setMessages((current) => [...current, { id: turn.turnId, role: "user", content }]);
-    if (!fromVoice) setInput("");
+    setInput((current) => fromVoice && current !== content ? current : "");
     setLoading(true);
     setErrorMessage(undefined);
     setProgress([]);
@@ -112,7 +112,7 @@ export function AppShell() {
       const response = await fetch("/api/chat", {
         method: "POST",
         headers: { Accept: "text/event-stream", "Content-Type": "application/json" },
-        body: JSON.stringify({ conversationId, ...turn, scenarioId: activeScenarioId }),
+        body: JSON.stringify({ conversationId, turnId: turn.turnId, message: turn.message, scenarioId: activeScenarioId }),
       });
       const data = await readChatStream(response, (event) => setProgress((current) => [...current, event]));
 
@@ -147,7 +147,7 @@ export function AppShell() {
         <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-3 border-b border-red-200 bg-red-50 px-5 py-2 text-sm text-red-800">
           <p role="alert">{errorMessage}</p>
           {pendingTurn && !loading && (
-            <button type="button" className="font-semibold underline" onClick={() => void submitMessage(pendingTurn.message)}>
+            <button type="button" className="font-semibold underline" onClick={() => void submitMessage(pendingTurn.message, pendingTurn.fromVoice)}>
               Retry message
             </button>
           )}

@@ -48,14 +48,13 @@ export function VoiceControls({ voice, disabled, toggleMicrophone, stopAudio, sa
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          aria-label="Microphone"
           aria-pressed={micActive}
           disabled={disabled && !micActive}
           onClick={toggleMicrophone}
           className="inline-flex min-h-9 items-center gap-2 rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium text-zinc-800 hover:bg-zinc-50 aria-pressed:border-teal-700 aria-pressed:bg-teal-50 aria-pressed:text-teal-900 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {micActive ? <MicOff size={16} aria-hidden /> : <Mic size={16} aria-hidden />}
-          {micActive ? "Turn mic off" : "Turn mic on"}
+          Microphone
         </button>
         {canStopReply && (
           <button type="button" onClick={stopAudio} className="inline-flex min-h-9 items-center gap-2 rounded-md border border-zinc-300 px-3 py-1.5 text-sm font-medium hover:bg-zinc-50">
