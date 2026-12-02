@@ -25,8 +25,7 @@ export function VoiceControls({ voice, disabled, toggleMicrophone, stopAudio, sa
     const bars = 16;
     const stride = samples.length / bars;
     let frame = 0;
-    function draw() {
-      if (!context) return;
+    const draw = () => {
       samples.fill(128);
       sampleWaveform(samples);
       context.clearRect(0, 0, width, height);
@@ -38,7 +37,7 @@ export function VoiceControls({ voice, disabled, toggleMicrophone, stopAudio, sa
         context.fillRect(bar * width / bars, (height - amplitude) / 2, 3, amplitude);
       }
       frame = requestAnimationFrame(draw);
-    }
+    };
     draw();
     return () => cancelAnimationFrame(frame);
   }, [listening, sampleWaveform]);

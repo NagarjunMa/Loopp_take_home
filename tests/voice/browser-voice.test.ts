@@ -66,12 +66,28 @@ describe("browser voice", () => {
     const samples = new Uint8Array(1);
     voice.sampleWaveform(samples);
     expect(samples[0]).toBe(180);
-    recognition.result("Please check O. R. D. 1 0 0 2", true);
+    recognition.result("Please check O. R. D. 1 0 0 2. My email is ord1002@example.com.", true);
     recognition.result("Late recognition event", true);
-    expect(submit).toHaveBeenCalledExactlyOnceWith("Please check ORD-1002");
+    expect(submit).toHaveBeenCalledExactlyOnceWith("Please check ORD-1002. My email is ord1002@example.com.");
     expect(track.stop).toHaveBeenCalledOnce();
     expect(recognition.abort).toHaveBeenCalledOnce();
     expect(close).toHaveBeenCalledOnce();
+  });
+
+  it("releases the microphone even if aborting recognition throws", async () => {
+    const state = vi.fn();
+    const submit = vi.fn();
+    const voice = createBrowserVoice(state);
+    await voice.toggleMicrophone(submit);
+    const recognition = TestRecognition.instances[0];
+    recognition.abort.mockImplementationOnce(() => { throw new Error("Recognition already ended"); });
+
+    await voice.toggleMicrophone(submit);
+    recognition.result("Late recognition event", true);
+    expect(submit).not.toHaveBeenCalled();
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
+    expect(state).toHaveBeenLastCalledWith({ phase: "idle", transcript: "" });
   });
 
   it("stops the active utterance and ignores its delayed callbacks", () => {

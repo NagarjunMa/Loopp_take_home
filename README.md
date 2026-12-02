@@ -109,6 +109,8 @@ In desktop Chrome, turn on the microphone and speak one request. The waveform an
 
 Microphone capture and speech processing use browser APIs. The browser may use its speech service for transcription. Loopp sends the transcript to the chat API and keeps text chat available when voice is unavailable.
 
+With desktop Chrome installed, run `npm run smoke:voice -- <app-url>` to test a dropped voice response, retry, playback interruption, and the return to text chat. The test uses controlled speech events by default. Pass a second argument with the path to a WAV recording of “please refund my order” to exercise native Chrome speech. For a protected Vercel deployment, set `VERCEL_AUTOMATION_BYPASS_SECRET` in the test environment.
+
 The customer-facing response never mentions synthetic data, database internals, LangGraph, or tool names. If ownership is not verified, the agent asks for the exact missing verification detail without revealing order contents.
 
 ## Verification
