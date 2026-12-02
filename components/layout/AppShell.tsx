@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ChatMessage, DecisionStatus, DemoScenario, TraceEvent } from "@/lib/db/types";
 import { ChatPanel } from "@/components/chat/ChatPanel";
+import { VoiceControls } from "@/components/chat/VoiceControls";
 import { ScenarioPicker } from "@/components/chat/ScenarioPicker";
 import { TracePanel } from "@/components/trace/TracePanel";
 import { readChatStream, type ChatProgress } from "@/lib/chat-stream";
+import { createBrowserVoice, idleVoice } from "@/lib/voice/browser-voice";
 
 type DecisionView = { status: DecisionStatus; amountCents: number; ruleIds: string[] };
 
@@ -23,6 +25,11 @@ export function AppShell() {
   const [errorMessage, setErrorMessage] = useState<string>();
   const [pendingTurn, setPendingTurn] = useState<{ turnId: string; message: string }>();
   const [usingDemoMemoryStore, setUsingDemoMemoryStore] = useState(false);
+  const [voiceState, setVoiceState] = useState(idleVoice);
+  const [voice] = useState(() => createBrowserVoice(setVoiceState));
+  const busy = useRef(false);
+
+  useEffect(() => () => voice.stop(), [voice]);
 
   useEffect(() => {
     fetch("/api/demo/scenarios")
@@ -39,7 +46,8 @@ export function AppShell() {
   }, []);
 
   function selectScenario(scenario: DemoScenario) {
-    if (loading) return;
+    if (busy.current) return;
+    voice.stop();
     setPendingTurn(undefined);
     setErrorMessage(undefined);
     setActiveScenarioId(scenario.id);
@@ -52,7 +60,9 @@ export function AppShell() {
   }
 
   async function resetDemo() {
-    if (loading) return;
+    if (busy.current) return;
+    busy.current = true;
+    voice.stop();
     setLoading(true);
     setErrorMessage(undefined);
     try {
@@ -76,20 +86,24 @@ export function AppShell() {
     } catch {
       setErrorMessage("Reset failed. Try again later.");
     } finally {
+      busy.current = false;
       setLoading(false);
     }
   }
 
-  async function submitMessage() {
-    const content = input.trim();
-    if (!content || loading || !sessionReady) return;
+  async function submitMessage(message: string, fromVoice = false) {
+    const content = message.trim();
+    if (!content || busy.current || !sessionReady) return;
+    busy.current = true;
+    if (!fromVoice) voice.stop();
+    const speakReply = fromVoice ? voice.prepareReply() : undefined;
 
     const turn = pendingTurn?.message === content
       ? pendingTurn
       : { turnId: crypto.randomUUID(), message: content };
     setPendingTurn(turn);
     setMessages((current) => [...current, { id: turn.turnId, role: "user", content }]);
-    setInput("");
+    if (!fromVoice) setInput("");
     setLoading(true);
     setErrorMessage(undefined);
     setProgress([]);
@@ -114,11 +128,14 @@ export function AppShell() {
       setDecision(data.decision);
       setUsingDemoMemoryStore(Boolean(data.usingDemoMemoryStore));
       setPendingTurn(undefined);
+      speakReply?.(data.assistantMessage);
     } catch (error) {
+      voice.stopAudio();
       setMessages((current) => current.filter((message) => message.id !== turn.turnId));
-      setInput(content);
+      setInput((current) => current || content);
       setErrorMessage(error instanceof Error ? error.message : "Chat request failed. Retry the message.");
     } finally {
+      busy.current = false;
       setLoading(false);
     }
   }
@@ -127,12 +144,23 @@ export function AppShell() {
     <main className="min-h-screen bg-zinc-100 text-zinc-950">
       <ScenarioPicker scenarios={scenarios} activeScenarioId={activeScenarioId} disabled={loading} onSelect={selectScenario} onReset={resetDemo} />
       {errorMessage && (
-        <p role="alert" className="mx-auto max-w-7xl border-b border-red-200 bg-red-50 px-5 py-2 text-sm text-red-800">
-          {errorMessage}
-        </p>
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-3 border-b border-red-200 bg-red-50 px-5 py-2 text-sm text-red-800">
+          <p role="alert">{errorMessage}</p>
+          {pendingTurn && !loading && (
+            <button type="button" className="font-semibold underline" onClick={() => void submitMessage(pendingTurn.message)}>
+              Retry message
+            </button>
+          )}
+        </div>
       )}
       <div className="mx-auto grid max-w-7xl grid-cols-1 overflow-hidden border-x border-zinc-200 bg-white lg:grid-cols-[minmax(0,0.95fr)_minmax(440px,1.05fr)]">
-        <ChatPanel messages={messages} input={input} loading={loading || !sessionReady} awaitingReply={loading && Boolean(pendingTurn)} onInputChange={setInput} onSubmit={submitMessage} />
+        <ChatPanel
+          messages={messages} input={input} loading={loading || !sessionReady}
+          awaitingReply={loading && Boolean(pendingTurn)} onInputChange={setInput} onSubmit={() => void submitMessage(input)}
+          voiceControls={<VoiceControls voice={voiceState} disabled={loading || !sessionReady}
+            toggleMicrophone={() => { if (!busy.current && sessionReady) void voice.toggleMicrophone((text) => void submitMessage(text, true)); }}
+            stopAudio={voice.stopAudio} sampleWaveform={voice.sampleWaveform} />}
+        />
         <TracePanel trace={trace} decision={decision} progress={progress} usingDemoMemoryStore={usingDemoMemoryStore} />
       </div>
     </main>

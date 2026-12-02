@@ -1,7 +1,7 @@
 "use client";
 
 import { SendHorizontal } from "lucide-react";
-import { FormEvent, useState } from "react";
+import { type FormEvent, type ReactNode, useState } from "react";
 import type { ChatMessage } from "@/lib/db/types";
 import { MessageBubble } from "@/components/chat/MessageBubble";
 
@@ -10,6 +10,7 @@ export function ChatPanel({
   input,
   loading,
   awaitingReply,
+  voiceControls,
   onInputChange,
   onSubmit,
 }: {
@@ -17,6 +18,7 @@ export function ChatPanel({
   input: string;
   loading: boolean;
   awaitingReply: boolean;
+  voiceControls: ReactNode;
   onInputChange: (value: string) => void;
   onSubmit: () => void;
 }) {
@@ -44,6 +46,7 @@ export function ChatPanel({
         {awaitingReply && <p role="status" className="text-sm text-zinc-600">Working on your request…</p>}
       </div>
       <form onSubmit={submit} className="border-t border-zinc-200 bg-white p-4">
+        {voiceControls}
         <div className="flex items-end gap-3">
           <textarea
             value={input}
