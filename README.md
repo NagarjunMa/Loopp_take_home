@@ -66,7 +66,7 @@ Get `/api/demo/scenarios` to establish the visitor session cookie. Keep that coo
 
 ## Admin Trace
 
-Each agent run produces an inspectable request trace. The trace shows tool/action names, tool input and output JSON, matched policy rules, latency, estimated token cost, error steps, and retry steps. The tool retry demo is intended for Loom walkthroughs because it records a simulated `verifyOrderOwnership` timeout followed by a successful retry with the same input.
+Each agent run produces an inspectable request trace with redacted input, safe tool outputs, matched policy rules, latency, estimated token cost, and retries. Chat returns the committed attempt’s trace. The session-scoped conversation details endpoint serves the full trace history separately. The tool retry demo records a simulated `verifyOrderOwnership` timeout followed by a successful retry.
 
 ## Agent Architecture
 
@@ -83,7 +83,7 @@ render response from the verified decision or retrieved passage
 persist turn
 ```
 
-`agent_decide_tools` uses the LLM to choose dynamic tool calls such as `lookupCustomer`, `verifyOrderOwnership`, and `evaluateRefundPolicy`. Order details are only available after ownership is verified. The evaluator's rule IDs select policy passages for the trace.
+`agent_decide_tools` uses the LLM to choose dynamic tool calls such as `verifyOrderOwnership` and `evaluateRefundPolicy`. Order details are only available after ownership is verified. The evaluator's rule IDs select policy passages for the trace.
 
 ### Policy retrieval
 
@@ -93,7 +93,7 @@ The corpus is small enough to ship with the app and use explicit lexical matches
 
 ### Verified support tickets
 
-The graph verifies ownership using the purchase email and order ID supplied in chat. After an eligible refund evaluation it checks the verified account's tier and mock support contract, then prepares the ticket and includes the tier policy passage in the reply. An expired or unavailable contract blocks the ticket while preserving the refund eligibility result. Starter messages supply the demo credentials in chat, and selecting a scenario alone does not verify ownership.
+The graph verifies ownership using the purchase email and the order ID named in the request. An ambiguous order or a switch to another order requires the customer to identify the target. Shipping-only requests go to human review. After an eligible refund evaluation the graph checks the verified account's tier and mock support contract, then prepares the ticket and includes the tier policy passage in the reply. An expired or unavailable contract blocks the ticket while preserving the refund eligibility result. Starter messages supply the demo credentials in chat, and selecting a scenario alone does not verify ownership.
 
 The committed turn stores the simulated ticket confirmation alongside the decision. `POST /api/chat` returns `ticketId` only for a committed ticket and returns the same reference when the same turn is replayed. The mock creates no external ticket and moves no funds.
 

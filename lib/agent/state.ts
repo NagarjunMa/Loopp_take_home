@@ -1,5 +1,5 @@
 import { Annotation } from "@langchain/langgraph";
-import type { ChatMessage, Customer, OrderBundle, OrderOwnershipVerification } from "@/lib/db/types";
+import type { ChatMessage, OrderOwnershipVerification } from "@/lib/db/types";
 import type { PolicyEvaluation } from "@/lib/policy/evaluator";
 
 export type ParsedRefundRequest = {
@@ -62,9 +62,7 @@ export const AgentStateAnnotation = Annotation.Root({
     reducer: (_left, right) => right,
     default: () => [],
   }),
-  customer: Annotation<Customer | null | undefined>(),
   verification: Annotation<OrderOwnershipVerification | undefined>(),
-  orderBundle: Annotation<OrderBundle | null | undefined>(),
   decision: Annotation<PolicyEvaluation | undefined>(),
   policyReply: Annotation<string | undefined>(),
   refundRequested: Annotation<boolean>(),

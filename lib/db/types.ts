@@ -143,10 +143,7 @@ export type SaveTurnInput = Omit<CompletedTurn, "decision"> & {
 };
 
 export type Repository = {
-  findScenario(id: string): Promise<DemoScenario | null>;
-  listCustomers(): Promise<Customer[]>;
   findCustomerByEmail(email: string): Promise<Customer | null>;
-  findCustomerById(id: string): Promise<Customer | null>;
   findOrderBundle(orderId: string): Promise<OrderBundle | null>;
   verifyOrderOwnership(input: { email?: string; orderId?: string }): Promise<OrderOwnershipVerification>;
   createSession(sessionId: string, expiresAt: string): Promise<void>;
@@ -158,6 +155,6 @@ export type Repository = {
   listMessages(sessionId: string, conversationId: string): Promise<ChatMessage[]>;
   getLatestDecision(sessionId: string, conversationId: string, options?: { resolvedRefundOnly?: boolean }): Promise<RefundDecision | null>;
   saveTraceEvent(sessionId: string, event: Omit<TraceEvent, "id" | "createdAt">): Promise<TraceEvent>;
-  listTraceEvents(sessionId: string, conversationId: string): Promise<TraceEvent[]>;
+  listTraceEvents(sessionId: string, conversationId: string, committedAt?: string): Promise<TraceEvent[]>;
   resetDemo(sessionId: string): Promise<void>;
 };

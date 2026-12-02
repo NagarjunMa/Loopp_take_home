@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getRepository } from "@/lib/db/repositories";
 import { getVisitorSession } from "@/lib/visitor-session";
+import { publicTrace } from "@/lib/tracing/public-trace";
 
 export const runtime = "nodejs";
 
@@ -26,7 +27,7 @@ export async function GET(request: Request, context: { params: Promise<{ convers
     if (current.updatedAt !== conversation.updatedAt) {
       return NextResponse.json({ error: "Conversation changed. Reload to try again." }, { status: 409 });
     }
-    return NextResponse.json({ conversation, messages, trace, decision }, {
+    return NextResponse.json({ conversation, messages, trace: trace.map(publicTrace), decision }, {
       headers: { "Cache-Control": "private, no-store" },
     });
   } catch (error) {

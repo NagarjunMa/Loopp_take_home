@@ -64,12 +64,12 @@ function eventMessage(event: TraceEvent) {
   if (event.stepName === "parse_request") {
     const parsed = output;
     if (parsed?.policyQuestion === true) return "Identified a policy question and routed it to document retrieval.";
-    const email = getString(parsed?.customerEmail);
+    const hasEmail = parsed?.hasCustomerEmail === true;
     const orderId = getString(parsed?.orderId);
     const riskLabels = riskLabelsFromParsed(parsed);
     const riskSuffix = riskLabels.length ? ` Risk detected: ${riskLabels.join(", ")}.` : "";
-    if (email && orderId) return `Parsed customer email ${email} and order ${orderId}.${riskSuffix}`;
-    if (email) return `Parsed customer email ${email}; order details are still missing.${riskSuffix}`;
+    if (hasEmail && orderId) return `Received a purchase email and order ${orderId}.${riskSuffix}`;
+    if (hasEmail) return `Received a purchase email and still need the order ID.${riskSuffix}`;
     if (orderId) return `Parsed order ${orderId}; customer identity is still missing.${riskSuffix}`;
     return "Parsed the customer message and identified missing refund details.";
   }
@@ -100,10 +100,7 @@ function eventMessage(event: TraceEvent) {
   if (event.stepName === "check_support_request") return getString(output?.reason) ?? "The support ticket requirements were not met.";
 
   if (event.toolName === "lookupCustomer") {
-    const email = getString(asRecord(event.inputJson)?.email);
-    const id = getString(asRecord(output)?.id);
-    if (!email) return "Checked account details, but no purchase email was available.";
-    return id ? `Looked up customer ${email} and found account profile ${id}.` : `Looked up customer ${email}; no matching profile was found.`;
+    return "Checked the supplied account details.";
   }
 
   if (event.toolName === "verifyOrderOwnership") {

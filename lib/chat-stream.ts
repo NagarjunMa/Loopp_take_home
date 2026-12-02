@@ -3,7 +3,6 @@ import type { runRefundAgent } from "@/lib/agent/run-agent";
 export const progressLabels = {
   parse_request: "Read request",
   agent_decide_tools: "Plan next step",
-  lookupCustomer: "Find customer account",
   verifyOrderOwnership: "Verify order ownership",
   evaluateRefundPolicy: "Check refund eligibility",
   readRefundPolicy: "Retrieve refund policy",

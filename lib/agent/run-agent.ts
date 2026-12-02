@@ -5,6 +5,7 @@ import { getRepository, usingDemoMemoryStore } from "@/lib/db/repositories";
 import { renderRefundResponse } from "@/lib/policy/refund-response";
 import { createTraceRecorder } from "@/lib/tracing/trace-recorder";
 import type { ChatProgress } from "@/lib/chat-stream";
+import { publicTrace } from "@/lib/tracing/public-trace";
 
 export type RunAgentInput = {
   sessionId: string;
@@ -59,7 +60,8 @@ export async function runRefundAgent(input: RunAgentInput, onProgress?: (event: 
       deniedItemIds: [],
       explanation: "The agent could not complete the evaluation.",
     };
-    const response = result.policyReply ?? renderRefundResponse(decision, result.verification?.customer?.name, result.parsed?.riskSignals, result.supportBlocker);
+    const verifiedName = result.verification?.status === "verified" ? result.verification.customer?.name : undefined;
+    const response = result.policyReply ?? renderRefundResponse(decision, verifiedName, result.parsed?.riskSignals, result.supportBlocker);
 
     recorder.progress("persist_turn", "started");
     try {
@@ -71,7 +73,7 @@ export async function runRefundAgent(input: RunAgentInput, onProgress?: (event: 
         previousUpdatedAt: conversation.updatedAt,
         userMessage: message,
         assistantMessage: result.supportGuidance ? `${response} ${result.supportGuidance}${ticketConfirmation}` : response,
-        decision: { ...decision, conversationId: conversation.id, orderId: result.orderBundle?.order.id },
+        decision: { ...decision, conversationId: conversation.id, orderId: result.verification?.verifiedOrder?.order.id },
       });
       recorder.progress("persist_turn", "completed");
     } catch (error) {
@@ -88,6 +90,7 @@ export async function runRefundAgent(input: RunAgentInput, onProgress?: (event: 
   }
 
   const { status, amountCents, ruleIds } = turn.decision;
+  const trace = await recorder.list(turn.decision.createdAt).catch(() => []);
   return {
     conversationId: conversation.id,
     turnId,
@@ -95,7 +98,7 @@ export async function runRefundAgent(input: RunAgentInput, onProgress?: (event: 
     // shortcut: the committed turn is the simulated ticket record, use a dedicated action record when integrating a ticket service.
     ...(status === "approved" && turn.assistantMessage.endsWith(ticketConfirmation) ? { ticketId } : {}),
     decision: { status, amountCents, ruleIds },
-    trace: await recorder.list(),
+    trace: trace.map(publicTrace),
     usingDemoMemoryStore: usingDemoMemoryStore(),
   };
 }

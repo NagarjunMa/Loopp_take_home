@@ -48,7 +48,8 @@ describe("refund policy retrieval", () => {
       reason: expect.stringMatching(/no policy passage/i),
       passages: [],
     });
-    expect(result.trace.filter((event) => event.toolName === "evaluateRefundPolicy")).toHaveLength(1);
+    expect(first.trace.filter((event) => event.toolName === "evaluateRefundPolicy")).toHaveLength(1);
+    expect(result.trace.some((event) => event.toolName === "evaluateRefundPolicy")).toBe(false);
   });
 
   it.each([

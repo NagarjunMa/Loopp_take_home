@@ -24,8 +24,12 @@ export type PolicyEvaluation = {
   explanation: string;
 };
 
-const escalationReasons = ["missing", "never received", "not received", "lost", "stolen"];
+const missingPackageClaim = /\b(?:missing|(?:never|not) received|did(?: not|n['’]t) (?:receive|arrive)|never arrived|(?:has|have)(?: not|n['’]t) (?:received|arrived)|lost|stolen)\b/i;
 const defectReasons = ["defect", "defective", "broken", "damaged", "cracked", "doesn't work", "does not work"];
+
+export function reportsMissingPackage(reason: string) {
+  return missingPackageClaim.test(reason);
+}
 
 function daysBetween(start: Date, end: Date) {
   return Math.floor((end.getTime() - start.getTime()) / 86_400_000);
@@ -151,7 +155,7 @@ export function evaluateRefundPolicy(facts: RefundRequestFacts): PolicyEvaluatio
     };
   }
 
-  if (includesAny(reason, escalationReasons) && order.status === "delivered") {
+  if (reportsMissingPackage(reason ?? "") && order.status === "delivered") {
     return {
       status: "escalated",
       amountCents: 0,

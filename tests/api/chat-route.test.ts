@@ -6,6 +6,7 @@ import { GET as details } from "@/app/api/conversations/[conversationId]/route";
 import { POST as reset } from "@/app/api/demo/reset/route";
 import { GET as scenarios } from "@/app/api/demo/scenarios/route";
 import * as repositories from "@/lib/db/repositories";
+import { getVisitorSession } from "@/lib/visitor-session";
 
 const origin = "http://localhost";
 
@@ -37,6 +38,25 @@ function resetVisitor(cookie: string) {
 afterEach(() => vi.unstubAllEnvs());
 
 describe("chat sessions", () => {
+  it("redacts already stored account details when loading older trace history", async () => {
+    const cookie = await visitor();
+    const messages = { message: "Please refund ORD-1001. My email is ethan.risk@example.com." };
+    const { conversationId } = await (await submit(cookie, messages)).json();
+    const sessionId = getVisitorSession(new Request(origin, { headers: { Cookie: cookie } }))!;
+    await repositories.getRepository().saveTraceEvent(sessionId, {
+      conversationId, stepName: "execute_tool", eventType: "tool", toolName: "lookupCustomer",
+      inputJson: { email: "ethan.risk@example.com" },
+      outputJson: { id: "cus_010", tier: "standard", riskFlags: ["fraud_review"] },
+      latencyMs: 1, tokenInput: 1, tokenOutput: 1, estimatedCostUsd: 0, retryCount: 0, ruleIds: [],
+    });
+
+    const response = await read(cookie, conversationId);
+    expect(response.status).toBe(200);
+    const { trace } = await response.json();
+    expect(trace.some((event: { toolName?: string }) => event.toolName === "lookupCustomer")).toBe(true);
+    expect(JSON.stringify(trace)).not.toMatch(/fraud_review|cus_010|ethan\.risk@example\.com/i);
+  });
+
   it("requires a session and resumes the same conversation across turns", async () => {
     expect((await submit("", { message: "I need a refund." })).status).toBe(401);
     const cookie = await visitor();
