@@ -92,6 +92,8 @@ it.each([
   "Sorry, I meant order number 100?",
   "Sorry, I meant the order ending in 100.",
   "Can you change the order number to 100?",
+  "Order number 100?",
+  "My order is 100?",
   "Sorry, I meant O. R. D. 10023.",
   "Sorry, I meant 100.",
   "Can you refund order number 100?",
@@ -107,10 +109,15 @@ it.each([
   expect(followUp.ticketId).toBeUndefined();
 });
 
-it("keeps a spoken correction phrased as a question on the pending refund", async () => {
+it.each([
+  "Sorry, I meant order number 1002?",
+  "Order number 1002?",
+  "Order number 1002",
+  "My order is 1002?",
+])("keeps a spoken correction on the pending refund: %s", async (correction) => {
   const chat = await chatSession();
   const first = await chat("Please refund ORD-1001.");
-  const switched = await chat("Sorry, I meant order number 1002?", first.conversationId);
+  const switched = await chat(correction, first.conversationId);
   expect(switched.decision.status).toBe("needs_info");
   expect(switched.assistantMessage).toMatch(/purchase email|email address/i);
 
@@ -119,6 +126,15 @@ it("keeps a spoken correction phrased as a question on the pending refund", asyn
   expect(result.trace.find((event) => event.stepName === "parse_request")?.outputJson)
     .toMatchObject({ orderId: "ORD-1002" });
   expect(result.ticketId).toBeUndefined();
+});
+
+it("does not treat an order-specific policy question as a correction", async () => {
+  const chat = await chatSession();
+  const first = await chat("Please refund ORD-1001.");
+  const question = await chat("ORD-1002 is final sale?", first.conversationId);
+  expect(question.trace.find((event) => event.stepName === "parse_request")?.outputJson)
+    .toMatchObject({ policyQuestion: true });
+  expect(question.ticketId).toBeUndefined();
 });
 
 it("does not use the first order in a message with an unreadable correction", async () => {

@@ -59,7 +59,7 @@ const spokenOrderNumber = new RegExp(
   "gi",
 );
 const unreadableOrderReference = new RegExp(
-  `\\b(?:order\\s+(?:number|id)\\b|order\\s*#|order\\s+(?=${spokenDigit})|${orderPrefix}(?!-\\d{4}\\b(?![ .-]*\\d))(?:[ .:#-]+|$)|${correctionPhrase}[\\s,:#-]+(?=${spokenDigit}))`,
+  `\\b(?:order\\s+(?:number|id)\\b|order\\s*#|order\\s+(?:is\\s+)?(?=${spokenDigit})|${orderPrefix}(?!-\\d{4}\\b(?![ .-]*\\d))(?:[ .:#-]+|$)|${correctionPhrase}[\\s,:#-]+(?=${spokenDigit}))`,
   "i",
 );
 
@@ -71,6 +71,20 @@ function normalizeOrderReferences(message: string) {
       return digit.toLowerCase() === "oh" ? 0 : digitWords.indexOf(digit.toLowerCase());
     }).join("")}`;
   });
+}
+
+const bareOrderAnswer = new RegExp(
+  `^(?:${orderPrefix}(?:[ .:#-]|$)|(?:(?:my|the|that) )?order(?: (?:number|id)\\b| *#| (?:is )?(?=${spokenDigit})))`,
+  "i",
+);
+
+function retargetsOrder(message: string) {
+  const text = message.trim();
+  const normalized = normalizeOrderReferences(text);
+  const marker = correction.exec(normalized);
+  const target = marker ? normalized.slice(marker.index + marker[0].length).replace(/^[\s,:]+/, "") : normalized;
+  return /^(?:(?:my|the|that) )?(?:order )?ORD-\d{4}[.!?]?$/i.test(target)
+    || (Boolean(marker) || bareOrderAnswer.test(text)) && refundTarget(text).unreadable;
 }
 
 function extractEmail(message: string) {
@@ -144,10 +158,7 @@ function requestsChargeRefund(message: string) {
 
 function routesToPolicy(message: string) {
   if (requestsChargeRefund(message)) return true;
-  if (!isPolicyQuestion(message)) return false;
-  if (!correction.test(message)) return true;
-  const { orderId, ambiguous, unreadable } = refundTarget(message);
-  return !orderId && !ambiguous && !unreadable;
+  return isPolicyQuestion(message) && !retargetsOrder(message);
 }
 
 function detectRiskSignals(message: string): RiskSignals {
@@ -230,8 +241,8 @@ export function createAgentTools(recorder: TraceRecorder) {
       const priorFacts = extractConversationFacts(pendingMessages);
       priorFacts.customerEmail ??= previousRequests.map(({ content }) => extractEmail(content)).findLast(Boolean);
       const parsed = parseRefundRequest(state.userMessage, priorFacts, priorRequest);
-      const correctedOrder = currentOrderId && correction.test(state.userMessage)
-        || pendingMessages.some(({ content }) => correction.test(content) && refundTarget(content).orderId === orderId);
+      const correctedOrder = currentOrderId && retargetsOrder(state.userMessage)
+        || pendingMessages.some(({ content }) => retargetsOrder(content) && refundTarget(content).orderId === orderId);
       const lastIntent = canResume && correctedOrder && orderId
         ? openRequests.findLast(({ content }) => requestsRefund(content) || declinesRefund(content))
         : undefined;
